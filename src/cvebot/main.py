@@ -1,0 +1,386 @@
+"""Point d'entrée du bot de veille CVE.
+
+  python -m cvebot.main run [--dry-run] [--since 48h] [--loop 600]
+  python -m cvebot.main digest [--dry-run]
+  python -m cvebot.main set-commands
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+from datetime import timedelta
+from typing import Callable, Dict, List, Optional, Tuple
+
+import requests
+import yaml
+
+from .commands import COMMANDS, parse_duration, process_updates
+from .formatter import format_certfr_alert, format_cve, format_digest, format_group, format_source_error, truncate
+from .matcher import Product, Watchlist
+from .models import CVE, Level
+from .scorer import effective, score, thresholds
+from .sources.certfr import fetch_certfr
+from .sources.epss import fetch_epss
+from .sources.kev import fetch_kev
+from .sources.nvd import NVDClient
+from .state import State, iso, now_utc, parse_iso
+from .telegram import TelegramClient
+
+log = logging.getLogger("cvebot")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_CONFIG = os.path.join(ROOT, "config", "watchlist.yml")
+DEFAULT_STATE = os.path.join(ROOT, "state", "state.json")
+OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards du cron GitHub)
+FIRST_RUN_WINDOW = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
+ESCALATION_WINDOW = timedelta(days=30)
+
+
+def load_dotenv(path: str) -> None:
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                if v.strip():
+                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+class Bot:
+    def __init__(self, config_path: str, state_path: str, dry_run: bool = False):
+        with open(config_path, encoding="utf-8") as f:
+            self.config = yaml.safe_load(f) or {}
+        self.state = State(state_path)
+        self.dry_run = dry_run
+        self.session = requests.Session()
+        self.session.headers["User-Agent"] = "cvebot/1.0"
+        self.nvd = NVDClient(os.getenv("NVD_API_KEY") or None)
+
+        token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+        if not dry_run and not (token and chat):
+            sys.exit("TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID sont requis (ou utiliser --dry-run).")
+        self.tg = TelegramClient(token or "dry", chat or "0", dry_run=dry_run)
+        self._kev: Optional[Dict[str, Dict]] = None
+        self.reload_watchlist()
+        self.reload_thresholds()
+
+    # ---------- configuration ----------
+    def reload_watchlist(self) -> None:
+        self.watchlist = Watchlist.build(self.config, self.state["extra_watch"], self.state["removed_watch"])
+
+    def reload_thresholds(self) -> None:
+        self.th = thresholds(self.config, self.state["threshold_override"])
+
+    @property
+    def max_age(self) -> timedelta:
+        return timedelta(days=int(self.config.get("max_age_days", 30)))
+
+    # ---------- utilitaires ----------
+    def guard(self, source: str, fn: Callable, *args):
+        """Exécute une collecte ; prévient UNE fois en cas de panne et au rétablissement."""
+        errors = self.state["source_errors"]
+        try:
+            result = fn(*args)
+        except Exception as exc:
+            log.error("%s : %s", source, exc)
+            if source not in errors:
+                errors[source] = iso(now_utc())
+                self.tg.send(format_source_error(source, str(exc)), silent=True)
+            return None
+        if source in errors:
+            del errors[source]
+            self.tg.send(format_source_error(source, "", recovered=True), silent=True)
+        return result
+
+    def kev(self) -> Dict[str, Dict]:
+        if self._kev is None:
+            self._kev = fetch_kev(self.session)
+        return self._kev
+
+    def enrich(self, cves: List[CVE], kev: Optional[Dict[str, Dict]] = None) -> None:
+        if kev is None:
+            kev = self.guard("CISA KEV", self.kev) or {}
+        for c in cves:
+            c.kev = kev.get(c.id)
+        epss = self.guard("EPSS", fetch_epss, [c.id for c in cves], self.session) if cves else {}
+        for c in cves:
+            if epss and c.id in epss:
+                c.epss, c.epss_percentile = epss[c.id]
+
+    def level_for(self, cve: CVE, products: List[Product], kev_counts: bool = True) -> Optional[Level]:
+        th, skip_unscored = effective(self.th, products)
+        return score(cve.cvss, bool(products), bool(cve.kev) and kev_counts, cve.epss, th, skip_unscored)
+
+    def is_muted(self, cve: CVE, products: List[Product]) -> bool:
+        if self.state.is_muted(cve.id):
+            return True
+        return bool(products) and all(self.state.is_muted(p.name) for p in products)
+
+    def is_recent(self, cve: CVE, now) -> bool:
+        if not cve.published:
+            return True
+        try:
+            return parse_iso(cve.published) > now - self.max_age
+        except ValueError:
+            return True
+
+    def remember(self, cve: CVE, level: Level, products: List[Product], now) -> None:
+        self.state["seen"][cve.id] = {
+            "level": int(level),
+            "cvss": cve.cvss,
+            "epss": cve.epss,
+            "kev": bool(cve.kev),
+            "products": [p.name for p in products],
+            "desc": truncate(cve.description or (cve.kev or {}).get("shortDescription", ""), 160),
+            "ts": iso(now),
+        }
+
+    def queue_digest(self, item: Dict) -> None:
+        key = item.get("id") or item.get("link")
+        if not any((p.get("id") or p.get("link")) == key for p in self.state["pending_digest"]):
+            self.state["pending_digest"].append(item)
+
+    def alert(self, cve: CVE, level: Level, products: List[Product], escalated: bool, now) -> None:
+        text, kb = format_cve(cve, level, [p.name for p in products], escalated)
+        self.tg.send(text, kb, silent=level < Level.CRITICAL)
+        self.state.record_alert(cve.id, level, now)
+
+    # ---------- modes ----------
+    def handle_commands(self) -> None:
+        if self.dry_run:
+            return
+        self.guard("Telegram (commandes)", process_updates, self)
+        self.state.save()
+
+    def run(self, since: Optional[timedelta] = None) -> Dict[str, int]:
+        now = now_utc()
+        self.handle_commands()
+        stats = {"nvd": 0, "matched": 0, "alerts": 0}
+
+        # 1. CISA KEV : détection des nouvelles entrées (exploitation active)
+        self._kev = None
+        kev = self.guard("CISA KEV", self.kev)
+        new_kev: set = set()
+        if kev is not None:
+            known = set(self.state["kev_known"])
+            if known:  # au premier lancement on initialise sans alerter
+                new_kev = set(kev) - known
+            self.state["kev_known"] = sorted(kev)
+
+        # 2. NVD : CVE publiées ou modifiées depuis le dernier passage
+        last = self.state["last_nvd_check"]
+        if since:
+            start = now - since
+        elif last:
+            start = parse_iso(last) - OVERLAP
+        else:
+            start = now - FIRST_RUN_WINDOW
+        fetched = self.guard("NVD", self.nvd.fetch_modified, start, now)
+        nvd_ok = fetched is not None
+        by_id: Dict[str, CVE] = {c.id: c for c in (fetched or []) if not c.rejected}
+        stats["nvd"] = len(by_id)
+
+        for cid in sorted(new_kev)[:25]:
+            if cid in by_id:
+                continue
+            cve = None
+            try:
+                cve = self.nvd.get_cve(cid)
+            except Exception as exc:
+                log.warning("NVD %s : %s", cid, exc)
+            entry = (kev or {}).get(cid, {})
+            by_id[cid] = cve or CVE(
+                id=cid,
+                description=entry.get("shortDescription", ""),
+                published=entry.get("dateAdded", ""),
+            )
+        cves = list(by_id.values())
+        self.enrich(cves, kev or {})
+
+        # 3. Évaluation
+        criticals: List[Tuple[CVE, Level, List[Product], bool]] = []
+        highs: List[Tuple[CVE, Level, List[Product], bool]] = []
+        for c in cves:
+            fresh_kev = c.id in new_kev
+            # Les vieilles CVE retouchées par NVD (mises à jour de CPE, etc.) ne doivent pas re-déclencher d'alerte
+            if not fresh_kev and not self.is_recent(c, now) and c.id not in self.state["seen"]:
+                continue
+            products = self.watchlist.match(c)
+            # KEV compte pour une CVE récente ou nouvellement ajoutée au catalogue
+            level = self.level_for(c, products, kev_counts=fresh_kev or self.is_recent(c, now))
+            if level is None:
+                continue
+            if products:
+                stats["matched"] += 1
+            if self.is_muted(c, products):
+                continue
+            prev = self.state["seen"].get(c.id)
+            if prev and prev["level"] >= level:
+                continue
+            escalated = prev is not None
+            self.remember(c, level, products, now)
+            if level == Level.MEDIUM:
+                self.queue_digest(
+                    {
+                        "type": "cve",
+                        "id": c.id,
+                        "cvss": c.cvss,
+                        "products": [p.name for p in products],
+                        "desc": truncate(c.description, 160),
+                    }
+                )
+            elif level == Level.CRITICAL:
+                criticals.append((c, level, products, escalated))
+            else:
+                highs.append((c, level, products, escalated))
+
+        # 4. Envoi : critiques une par une (sonore), hautes regroupées par produit si nombreuses
+        criticals.sort(key=lambda x: (bool(x[0].kev), x[0].cvss or 0), reverse=True)
+        for c, level, products, esc in criticals:
+            self.alert(c, level, products, esc, now)
+            stats["alerts"] += 1
+
+        groups: Dict[str, List[Tuple[CVE, Level, List[Product], bool]]] = {}
+        for item in highs:
+            key = item[2][0].name if item[2] else "Hors watchlist (EPSS élevé)"
+            groups.setdefault(key, []).append(item)
+        for key, items in groups.items():
+            singles = [i for i in items if i[3]]  # les escalades restent individuelles
+            rest = [i for i in items if not i[3]]
+            if len(rest) > int(self.th["group_after"]):
+                self.tg.send(format_group(key, [(i[0], i[1]) for i in rest]), silent=True)
+                for c, level, _, _ in rest:
+                    self.state.record_alert(c.id, level, now)
+                stats["alerts"] += len(rest)
+            else:
+                singles += rest
+            for c, level, products, esc in singles:
+                self.alert(c, level, products, esc, now)
+                stats["alerts"] += 1
+
+        # 5. CERT-FR
+        items = self.guard("CERT-FR", fetch_certfr, self.session)
+        if items is not None:
+            seen_links = set(self.state["certfr_seen"])
+            bootstrap = not seen_links
+            for it in items:
+                if not it["link"] or it["link"] in seen_links:
+                    continue
+                seen_links.add(it["link"])
+                self.state["certfr_seen"].append(it["link"])
+                if bootstrap:
+                    continue
+                if it["kind"] == "alerte":
+                    text, kb = format_certfr_alert(it)
+                    self.tg.send(text, kb)
+                    stats["alerts"] += 1
+                elif self.watchlist.match_text(f"{it['title']} {it['summary']}"):
+                    self.queue_digest({"type": "certfr", "title": it["title"], "link": it["link"]})
+
+        # 6. Sauvegarde
+        if nvd_ok:
+            self.state["last_nvd_check"] = iso(now)
+        self.state["last_run"] = iso(now)
+        self.state["last_run_stats"] = stats
+        self.state.prune(now)
+        if not self.dry_run:
+            self.state.save()
+        log.info("Run terminé : %s", stats)
+        return stats
+
+    def check_escalations(self) -> int:
+        """Ré-évalue les CVE récentes : l'EPSS évolue chaque jour sans que NVD ne les modifie."""
+        now = now_utc()
+        seen = self.state["seen"]
+        ids = [
+            cid for cid, v in seen.items()
+            if v["level"] < Level.CRITICAL and parse_iso(v["ts"]) > now - ESCALATION_WINDOW
+        ]
+        if not ids:
+            return 0
+        self._kev = None
+        kev = self.guard("CISA KEV", self.kev) or {}
+        epss = self.guard("EPSS", fetch_epss, ids, self.session) or {}
+        count = 0
+        for cid in ids:
+            v = seen[cid]
+            e = epss.get(cid, (v.get("epss"), None))[0]
+            products = [p for p in self.watchlist.products if p.name in v.get("products", [])]
+            th, skip_unscored = effective(self.th, products)
+            new = score(v.get("cvss"), bool(v.get("products")), cid in kev, e, th, skip_unscored)
+            if new is None or new <= v["level"] or self.state.is_muted(cid):
+                continue
+            cve = None
+            try:
+                cve = self.nvd.get_cve(cid)
+            except Exception as exc:
+                log.warning("NVD %s : %s", cid, exc)
+            cve = cve or CVE(id=cid, description=v.get("desc", ""), cvss=v.get("cvss"))
+            cve.kev = kev.get(cid)
+            if cid in epss:
+                cve.epss, cve.epss_percentile = epss[cid]
+            self.alert(cve, new, products, True, now)
+            v.update({"level": int(new), "epss": cve.epss, "kev": bool(cve.kev)})
+            self.state["pending_digest"] = [p for p in self.state["pending_digest"] if p.get("id") != cid]
+            count += 1
+        return count
+
+    def send_digest(self) -> None:
+        escalations = self.check_escalations()
+        since = now_utc() - timedelta(hours=24)
+        counts: Dict[int, int] = {}
+        for h in self.state["history"]:
+            if parse_iso(h["ts"]) > since:
+                counts[h["level"]] = counts.get(h["level"], 0) + 1
+        self.tg.send(format_digest(self.state["pending_digest"], counts, escalations), silent=True)
+        self.state["pending_digest"] = []
+
+    def digest(self) -> None:
+        self.handle_commands()
+        self.send_digest()
+        self.state.prune()
+        if not self.dry_run:
+            self.state.save()
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(prog="cvebot", description="Bot Telegram de veille CVE")
+    parser.add_argument("mode", choices=["run", "digest", "set-commands"], nargs="?", default="run")
+    parser.add_argument("--dry-run", action="store_true", help="affiche les messages sans les envoyer ni sauver l'état")
+    parser.add_argument("--since", help="fenêtre NVD forcée, ex. 48h ou 7d")
+    parser.add_argument("--loop", type=int, default=0, help="mode daemon (VPS) : relance toutes les N secondes")
+    parser.add_argument("--config", default=DEFAULT_CONFIG)
+    parser.add_argument("--state", default=DEFAULT_STATE)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    load_dotenv(os.path.join(ROOT, ".env"))
+
+    bot = Bot(args.config, args.state, dry_run=args.dry_run)
+    if args.mode == "set-commands":
+        bot.tg.set_commands(COMMANDS)
+        print("Commandes enregistrées auprès de Telegram.")
+    elif args.mode == "digest":
+        bot.digest()
+    else:
+        since = parse_duration(args.since) if args.since else None
+        while True:
+            bot.run(since)
+            if not args.loop:
+                break
+            since = None
+            time.sleep(args.loop)
+
+
+if __name__ == "__main__":
+    main()

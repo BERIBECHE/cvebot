@@ -1,0 +1,219 @@
+# Watchlist du bot CVE.
+# Options par produit : min_cvss_alert, min_cvss_digest (remplacent les seuils globaux)
+# et skip_unscored: true (ne pas mettre au digest les CVE sans score).
+#
+# Chaque produit est reconnu :
+#   - par CPE (motif "vendeur:produit", jokers * autorisés) dans les données NVD ;
+#   - par mots-clés dans la description (utile pour les CVE pas encore analysées par NVD).
+# Les ajouts / retraits faits avec /watch et /unwatch sont stockés dans state/state.json
+# et s'ajoutent à ce fichier.
+
+thresholds:
+  min_cvss_alert: 7.0    # watchlist + CVSS >= ce seuil -> alerte immédiate (HAUTE)
+  min_cvss_digest: 4.0   # watchlist + CVSS >= ce seuil -> digest quotidien (MOYENNE)
+  critical_cvss: 9.0     # watchlist + CVSS >= ce seuil ...
+  critical_epss: 0.10    # ... et EPSS >= ce seuil -> CRITIQUE
+  high_epss: 0.50        # EPSS >= ce seuil -> HAUTE, même hors watchlist
+  group_after: 5         # au-delà de N alertes HAUTE pour un même produit dans un run -> 1 message groupé (Patch Tuesday)
+
+# NVD retouche régulièrement de vieilles CVE (CPE, références) : on ignore celles publiées
+# il y a plus de N jours, sauf si elles entrent dans le catalogue CISA KEV.
+max_age_days: 30
+
+products:
+  # ---------- Systèmes d'exploitation ----------
+  - name: Microsoft Windows
+    category: OS
+    cpe: ["microsoft:windows*"]
+    keywords: ["Windows Server", "Microsoft Windows", "Windows 10", "Windows 11", "Active Directory", "Windows Kerberos", "Windows SMB", "Windows LDAP", "Remote Desktop", "Hyper-V"]
+  - name: Linux Kernel
+    category: OS
+    cpe: ["linux:linux_kernel"]
+    keywords: ["Linux kernel"]
+    # Le CNA kernel.org publie des centaines de CVE par semaine, le plus souvent locales.
+    # On ne remonte que le très sévère ; KEV et EPSS élevé passent toujours.
+    min_cvss_alert: 9.0
+    min_cvss_digest: 7.0
+    skip_unscored: true
+  - name: Red Hat / RHEL
+    category: OS
+    cpe: ["redhat:enterprise_linux*", "redhat:openshift*"]
+    keywords: ["Red Hat Enterprise Linux", "RHEL"]
+  - name: Debian / Ubuntu
+    category: OS
+    cpe: ["debian:debian_linux", "canonical:ubuntu_linux"]
+    keywords: ["Ubuntu", "Debian"]
+  - name: macOS
+    category: OS
+    cpe: ["apple:macos", "apple:mac_os_x"]
+    keywords: ["macOS"]
+  - name: glibc / sudo / systemd
+    category: OS
+    cpe: ["gnu:glibc", "sudo_project:sudo", "todd_miller:sudo", "systemd_project:systemd"]
+    keywords: ["glibc", "sudo", "systemd"]
+
+  # ---------- Réseau & sécurité périmétrique ----------
+  - name: Fortinet
+    category: Réseau/Sécurité
+    cpe: ["fortinet:*"]
+    keywords: ["FortiOS", "FortiGate", "FortiProxy", "FortiManager", "FortiAnalyzer", "FortiWeb", "FortiClient", "FortiSIEM", "FortiSwitch", "Fortinet"]
+  - name: Cisco
+    category: Réseau/Sécurité
+    cpe: ["cisco:*"]
+    keywords: ["Cisco IOS", "Cisco IOS XE", "Cisco ASA", "Firepower", "Cisco ISE", "Cisco NX-OS", "Cisco Secure"]
+  - name: Palo Alto Networks
+    category: Réseau/Sécurité
+    cpe: ["paloaltonetworks:*"]
+    keywords: ["PAN-OS", "GlobalProtect", "Palo Alto Networks"]
+  - name: Juniper
+    category: Réseau/Sécurité
+    cpe: ["juniper:*"]
+    keywords: ["Junos OS", "Juniper"]
+  - name: Check Point
+    category: Réseau/Sécurité
+    cpe: ["checkpoint:*"]
+    keywords: ["Check Point"]
+  - name: SonicWall
+    category: Réseau/Sécurité
+    cpe: ["sonicwall:*"]
+    keywords: ["SonicWall", "SonicOS"]
+  - name: Ivanti / Pulse Secure
+    category: Réseau/Sécurité
+    cpe: ["ivanti:*", "pulsesecure:*"]
+    keywords: ["Ivanti", "Pulse Connect Secure", "Connect Secure"]
+  - name: Citrix NetScaler
+    category: Réseau/Sécurité
+    cpe: ["citrix:*"]
+    keywords: ["NetScaler", "Citrix ADC", "Citrix Gateway"]
+  - name: F5 BIG-IP
+    category: Réseau/Sécurité
+    cpe: ["f5:*"]
+    keywords: ["BIG-IP"]
+  - name: pfSense / OPNsense
+    category: Réseau/Sécurité
+    cpe: ["netgate:pfsense*", "opnsense:opnsense"]
+    keywords: ["pfSense", "OPNsense"]
+  - name: MikroTik
+    category: Réseau/Sécurité
+    cpe: ["mikrotik:*"]
+    keywords: ["RouterOS", "MikroTik"]
+  - name: Aruba / HPE
+    category: Réseau/Sécurité
+    cpe: ["arubanetworks:*", "hpe:arubaos*"]
+    keywords: ["ArubaOS", "Aruba"]
+  - name: OpenVPN / WireGuard / strongSwan
+    category: Réseau/Sécurité
+    cpe: ["openvpn:*", "wireguard:*", "strongswan:strongswan"]
+    keywords: ["OpenVPN", "WireGuard", "strongSwan"]
+
+  # ---------- Virtualisation, cloud, conteneurs ----------
+  - name: VMware / Broadcom
+    category: Virtualisation
+    cpe: ["vmware:*"]
+    keywords: ["VMware", "ESXi", "vCenter"]
+  - name: Proxmox
+    category: Virtualisation
+    cpe: ["proxmox:*"]
+    keywords: ["Proxmox"]
+  - name: Docker / Kubernetes
+    category: Virtualisation
+    cpe: ["docker:*", "kubernetes:*", "linuxfoundation:runc", "containerd:containerd"]
+    keywords: ["Docker Engine", "Docker Desktop", "Moby", "Kubernetes", "kubelet", "runc", "containerd"]
+
+  # ---------- Supervision & observabilité ----------
+  - name: Zabbix
+    category: Supervision
+    cpe: ["zabbix:*"]
+    keywords: ["Zabbix"]
+  - name: Centreon
+    category: Supervision
+    cpe: ["centreon:*"]
+    keywords: ["Centreon"]
+  - name: Nagios
+    category: Supervision
+    cpe: ["nagios:*"]
+    keywords: ["Nagios"]
+  - name: Grafana
+    category: Supervision
+    cpe: ["grafana:*"]
+    keywords: ["Grafana"]
+  - name: Prometheus
+    category: Supervision
+    cpe: ["prometheus:*"]
+    keywords: ["Prometheus"]
+  - name: Elastic / Kibana
+    category: Supervision
+    cpe: ["elastic:*"]
+    keywords: ["Elasticsearch", "Kibana", "Logstash"]
+  - name: PRTG / SolarWinds
+    category: Supervision
+    cpe: ["paessler:*", "solarwinds:*"]
+    keywords: ["PRTG", "SolarWinds"]
+  - name: Wazuh / Graylog / Splunk
+    category: Supervision
+    cpe: ["wazuh:*", "graylog:*", "splunk:*"]
+    keywords: ["Wazuh", "Graylog", "Splunk"]
+
+  # ---------- Services d'infrastructure ----------
+  - name: OpenSSH
+    category: Services
+    cpe: ["openbsd:openssh"]
+    keywords: ["OpenSSH"]
+  - name: OpenSSL
+    category: Services
+    cpe: ["openssl:openssl"]
+    keywords: ["OpenSSL"]
+  - name: Apache HTTP Server
+    category: Services
+    cpe: ["apache:http_server"]
+    keywords: ["Apache HTTP Server", "httpd"]
+  - name: Apache Tomcat
+    category: Services
+    cpe: ["apache:tomcat"]
+    keywords: ["Apache Tomcat"]
+  - name: Nginx
+    category: Services
+    cpe: ["f5:nginx*", "nginx:nginx"]
+    keywords: ["nginx"]
+  - name: Microsoft Exchange / IIS
+    category: Services
+    cpe: ["microsoft:exchange_server", "microsoft:internet_information_services"]
+    keywords: ["Exchange Server", "Microsoft Exchange", "IIS"]
+  - name: BIND / Unbound / DNS
+    category: Services
+    cpe: ["isc:bind", "nlnetlabs:unbound", "isc:kea", "isc:dhcp"]
+    keywords: ["ISC BIND", "BIND 9", "Unbound"]
+  - name: Samba / OpenLDAP
+    category: Services
+    cpe: ["samba:samba", "openldap:openldap"]
+    keywords: ["Samba", "OpenLDAP"]
+  - name: Postfix / Exim
+    category: Services
+    cpe: ["postfix:postfix", "exim:exim"]
+    keywords: ["Postfix", "Exim"]
+  - name: Bases de données
+    category: Services
+    cpe: ["postgresql:postgresql", "oracle:mysql*", "mariadb:mariadb", "microsoft:sql_server*", "redis:redis", "mongodb:*"]
+    keywords: ["PostgreSQL", "MySQL", "MariaDB", "SQL Server", "Redis", "MongoDB"]
+
+  # ---------- Sauvegarde, gestion, accès distant ----------
+  - name: Veeam
+    category: Outils
+    cpe: ["veeam:*"]
+    keywords: ["Veeam"]
+  - name: GLPI
+    category: Outils
+    cpe: ["glpi-project:*"]
+    keywords: ["GLPI"]
+  - name: Accès distant
+    category: Outils
+    cpe: ["teamviewer:*", "anydesk:*", "connectwise:*", "apache:guacamole"]
+    keywords: ["TeamViewer", "AnyDesk", "ScreenConnect", "Guacamole"]
+  - name: Ansible / Jenkins / GitLab
+    category: Outils
+    cpe: ["redhat:ansible*", "jenkins:*", "gitlab:*"]
+    keywords: ["Ansible", "Jenkins", "GitLab"]
+  - name: Gestion de secrets
+    category: Outils
+    cpe: ["hashicorp:vault", "keepass:*", "bitwarden:*"]
+    keywords: ["HashiCorp Vault", "KeePass", "Bitwarden"]

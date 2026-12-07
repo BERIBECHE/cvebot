@@ -1,0 +1,72 @@
+"""Client minimal de l'API Telegram Bot."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Dict, List, Optional
+
+import requests
+
+from .formatter import Keyboard, split_message
+
+log = logging.getLogger(__name__)
+
+
+class TelegramClient:
+    def __init__(self, token: str, chat_id: str, dry_run: bool = False, session: Optional[requests.Session] = None):
+        self.base = f"https://api.telegram.org/bot{token}"
+        self.chat_id = str(chat_id)
+        self.dry_run = dry_run
+        self.session = session or requests.Session()
+        self.sent = 0
+
+    def _call(self, method: str, payload: Dict) -> Dict:
+        for attempt in range(5):
+            r = self.session.post(f"{self.base}/{method}", json=payload, timeout=40)
+            if r.status_code == 429:
+                wait = r.json().get("parameters", {}).get("retry_after", 5)
+                log.warning("Telegram 429, attente %ss", wait)
+                time.sleep(wait + 1)
+                continue
+            if r.status_code >= 500:
+                time.sleep(3 * (attempt + 1))
+                continue
+            data = r.json()
+            if not data.get("ok"):
+                # Ne jamais logguer l'URL (elle contient le token)
+                raise RuntimeError(f"Telegram {method}: {data.get('description')}")
+            return data
+        raise RuntimeError(f"Telegram {method}: échecs répétés")
+
+    def send(self, text: str, keyboard: Keyboard = None, silent: bool = False, chat_id: Optional[str] = None) -> None:
+        chunks = split_message(text)
+        for i, chunk in enumerate(chunks):
+            payload: Dict = {
+                "chat_id": chat_id or self.chat_id,
+                "text": chunk,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "disable_notification": silent,
+            }
+            if keyboard and i == len(chunks) - 1:
+                payload["reply_markup"] = {"inline_keyboard": keyboard}
+            if self.dry_run:
+                print("─" * 60)
+                print(("[silencieux] " if silent else "[sonore] ") + chunk)
+                if keyboard and i == len(chunks) - 1:
+                    print("  boutons:", json.dumps([[b["text"] for b in row] for row in keyboard], ensure_ascii=False))
+            else:
+                self._call("sendMessage", payload)
+                time.sleep(1.1)  # limite ~1 msg/s par chat
+            self.sent += 1
+
+    def get_updates(self, offset: int) -> List[Dict]:
+        if self.dry_run:
+            return []
+        data = self._call("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
+        return data.get("result", [])
+
+    def set_commands(self, commands: List[Dict[str, str]]) -> None:
+        if not self.dry_run:
+            self._call("setMyCommands", {"commands": commands})

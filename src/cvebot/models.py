@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+from typing import Dict, List, Optional, Tuple
+
+
+class Level(IntEnum):
+    MEDIUM = 1
+    HIGH = 2
+    CRITICAL = 3
+
+    @property
+    def emoji(self) -> str:
+        return {1: "🟡", 2: "🟠", 3: "🔴"}[int(self)]
+
+    @property
+    def label(self) -> str:
+        return {1: "MOYENNE", 2: "HAUTE", 3: "CRITIQUE"}[int(self)]
+
+
+@dataclass
+class CVE:
+    id: str
+    description: str = ""
+    published: str = ""
+    last_modified: str = ""
+    status: str = ""
+    cvss: Optional[float] = None
+    cvss_version: Optional[str] = None
+    cvss_vector: Optional[str] = None
+    cvss_source: Optional[str] = None  # "NVD" (primary) ou "CNA" (secondary)
+    cwes: List[str] = field(default_factory=list)
+    cpes: List[Tuple[str, str]] = field(default_factory=list)  # (vendor, product)
+    references: List[Dict] = field(default_factory=list)  # {"url":..., "tags":[...]}
+    epss: Optional[float] = None
+    epss_percentile: Optional[float] = None
+    kev: Optional[Dict] = None  # entrée du catalogue CISA KEV
+
+    @property
+    def rejected(self) -> bool:
+        return self.status.lower() == "rejected"
+
+    @property
+    def nvd_url(self) -> str:
+        return f"https://nvd.nist.gov/vuln/detail/{self.id}"

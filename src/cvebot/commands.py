@@ -1,0 +1,254 @@
+"""Commandes Telegram, traitées au début de chaque exécution (mode GitHub Actions)."""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import timedelta
+from html import escape
+from typing import TYPE_CHECKING, Callable, Dict, List
+
+from .formatter import format_cve, format_cvss, truncate
+from .matcher import norm, product_from_term
+from .models import Level
+from .state import now_utc, parse_iso
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .main import Bot
+
+log = logging.getLogger(__name__)
+
+CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+DURATION_RE = re.compile(r"^(\d+)\s*([hdjw])$", re.IGNORECASE)
+
+COMMANDS = [
+    {"command": "watch", "description": "Surveiller un produit : /watch zabbix"},
+    {"command": "unwatch", "description": "Ne plus surveiller : /unwatch zabbix"},
+    {"command": "list", "description": "Afficher la watchlist"},
+    {"command": "cve", "description": "Fiche d'une CVE : /cve CVE-2024-3400"},
+    {"command": "search", "description": "CVE des 7 derniers jours : /search fortios"},
+    {"command": "digest", "description": "Envoyer le digest maintenant"},
+    {"command": "mute", "description": "Mettre en sourdine : /mute cisco 7d"},
+    {"command": "unmute", "description": "Retirer une sourdine"},
+    {"command": "threshold", "description": "Seuil CVSS d'alerte : /threshold 8"},
+    {"command": "status", "description": "État du bot et des sources"},
+    {"command": "help", "description": "Aide"},
+]
+
+HELP = "🤖 <b>Bot de veille CVE</b>\n\n" + "\n".join(
+    f"/{c['command']} — {escape(c['description'])}" for c in COMMANDS
+) + "\n\n<i>Hébergé sur GitHub Actions : réponse sous ~10 min.</i>"
+
+
+def parse_duration(s: str) -> timedelta:
+    m = DURATION_RE.match(s.strip())
+    if not m:
+        raise ValueError("durée invalide (ex. 12h, 7d, 2w)")
+    n, unit = int(m.group(1)), m.group(2).lower()
+    return {"h": timedelta(hours=n), "d": timedelta(days=n), "j": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+
+
+def cmd_help(bot: "Bot", arg: str) -> str:
+    return HELP
+
+
+def cmd_watch(bot: "Bot", arg: str) -> str:
+    if not arg:
+        return "Usage : /watch &lt;produit ou éditeur&gt;"
+    if bot.watchlist.find(arg):
+        return f"« {escape(arg)} » est déjà surveillé."
+    removed = bot.state["removed_watch"]
+    if arg.lower() in [r.lower() for r in removed]:
+        bot.state["removed_watch"] = [r for r in removed if r.lower() != arg.lower()]
+    else:
+        bot.state["extra_watch"].append(product_from_term(arg).to_dict())
+    bot.reload_watchlist()
+    return f"✅ « {escape(arg)} » ajouté à la watchlist (CPE <code>{escape(norm(arg))}</code> + mot-clé)."
+
+
+def cmd_unwatch(bot: "Bot", arg: str) -> str:
+    p = bot.watchlist.find(arg) if arg else None
+    if not p:
+        return f"« {escape(arg)} » n'est pas dans la watchlist. Voir /list."
+    extra = bot.state["extra_watch"]
+    if any(e["name"].lower() == p.name.lower() for e in extra):
+        bot.state["extra_watch"] = [e for e in extra if e["name"].lower() != p.name.lower()]
+    else:
+        bot.state["removed_watch"].append(p.name)
+    bot.reload_watchlist()
+    return f"🗑 « {escape(p.name)} » retiré de la watchlist."
+
+
+def cmd_list(bot: "Bot", arg: str) -> str:
+    by_cat: Dict[str, List[str]] = {}
+    for p in bot.watchlist.products:
+        label = p.name + (" 🔇" if bot.state.is_muted(p.name) else "")
+        by_cat.setdefault(p.category, []).append(label)
+    lines = [f"📋 <b>Watchlist ({len(bot.watchlist.products)} produits)</b>"]
+    for cat in sorted(by_cat):
+        lines.append(f"\n<b>{escape(cat)}</b>\n" + escape(", ".join(sorted(by_cat[cat]))))
+    th = bot.th
+    lines.append(
+        f"\n<b>Seuils :</b> alerte CVSS ≥ {th['min_cvss_alert']} · digest ≥ {th['min_cvss_digest']}"
+        f" · critique CVSS ≥ {th['critical_cvss']} + EPSS ≥ {th['critical_epss']:.0%}"
+        f" · EPSS seul ≥ {th['high_epss']:.0%}"
+    )
+    return "\n".join(lines)
+
+
+def cmd_cve(bot: "Bot", arg: str) -> None:
+    arg = arg.strip().upper()
+    if not CVE_ID_RE.match(arg):
+        bot.tg.send("Usage : /cve CVE-2024-3400")
+        return
+    cve = bot.nvd.get_cve(arg)
+    if not cve:
+        bot.tg.send(f"{escape(arg)} introuvable dans NVD.")
+        return
+    bot.enrich([cve])
+    products = bot.watchlist.match(cve)
+    level = bot.level_for(cve, products) or Level.MEDIUM
+    text, kb = format_cve(cve, level, [p.name for p in products])
+    if not products:
+        text += "\n\n<i>Hors watchlist.</i>"
+    bot.tg.send(text, kb)
+
+
+def cmd_search(bot: "Bot", arg: str) -> str:
+    if len(arg.strip()) < 2:
+        return "Usage : /search &lt;mot-clé&gt;"
+    cves = [c for c in bot.nvd.search(arg.strip(), days=7) if not c.rejected]
+    if not cves:
+        return f"Aucune CVE publiée ces 7 derniers jours pour « {escape(arg)} »."
+    cves.sort(key=lambda c: c.cvss or 0, reverse=True)
+    lines = [f"🔎 <b>{len(cves)} CVE (7 j) pour « {escape(arg)} »</b>", ""]
+    for c in cves[:15]:
+        lines.append(
+            f"• <a href=\"{c.nvd_url}\">{escape(c.id)}</a> — {format_cvss(c.cvss)} — {escape(truncate(c.description, 90))}"
+        )
+    if len(cves) > 15:
+        lines.append(f"… et {len(cves) - 15} autres")
+    return "\n".join(lines)
+
+
+def cmd_digest(bot: "Bot", arg: str) -> None:
+    bot.send_digest()
+
+
+def cmd_mute(bot: "Bot", arg: str) -> str:
+    parts = arg.split()
+    if not parts:
+        return "Usage : /mute &lt;produit|CVE&gt; [durée, ex. 12h, 7d, 2w — défaut 7d]"
+    if len(parts) > 1 and DURATION_RE.match(parts[-1]):
+        dur_s, target = parts[-1], " ".join(parts[:-1])
+    else:
+        dur_s, target = "7d", " ".join(parts)
+    try:
+        until = now_utc() + parse_duration(dur_s)
+    except ValueError as exc:
+        return str(exc)
+    p = bot.watchlist.find(target)
+    key = p.name if p else target.upper() if CVE_ID_RE.match(target) else None
+    if not key:
+        return f"« {escape(target)} » n'est ni un produit de la watchlist ni un ID CVE."
+    bot.state.mute(key, until)
+    return f"🔇 « {escape(key)} » en sourdine jusqu'au {until:%d/%m/%Y %H:%M} UTC."
+
+
+def cmd_unmute(bot: "Bot", arg: str) -> str:
+    p = bot.watchlist.find(arg)
+    key = p.name if p else arg.strip().upper()
+    return f"🔔 « {escape(key)} » réactivé." if bot.state.unmute(key) else f"« {escape(arg)} » n'était pas en sourdine."
+
+
+def cmd_threshold(bot: "Bot", arg: str) -> str:
+    if arg.strip().lower() in ("reset", "defaut", "défaut"):
+        bot.state["threshold_override"] = None
+    else:
+        try:
+            v = float(arg.replace(",", "."))
+            if not 0 <= v <= 10:
+                raise ValueError
+        except ValueError:
+            return "Usage : /threshold &lt;0-10&gt; ou /threshold reset"
+        bot.state["threshold_override"] = v
+    bot.reload_thresholds()
+    return f"🎚 Seuil d'alerte immédiate : CVSS ≥ {bot.th['min_cvss_alert']}"
+
+
+def cmd_status(bot: "Bot", arg: str) -> str:
+    st = bot.state
+    lines = ["📊 <b>Statut</b>"]
+    if st["last_run"]:
+        lines.append(f"Dernière exécution : {parse_iso(st['last_run']):%d/%m %H:%M} UTC")
+    if st["last_nvd_check"]:
+        lines.append(f"Dernière collecte NVD : {parse_iso(st['last_nvd_check']):%d/%m %H:%M} UTC")
+    stats = st["last_run_stats"]
+    if stats:
+        lines.append(
+            f"Dernier run : {stats.get('nvd', 0)} CVE analysées, {stats.get('matched', 0)} dans la watchlist, "
+            f"{stats.get('alerts', 0)} alertes"
+        )
+    week = [h for h in st["history"] if parse_iso(h["ts"]) > now_utc() - timedelta(days=7)]
+    lines.append(
+        f"7 derniers jours : 🔴 {sum(h['level'] == 3 for h in week)} · 🟠 {sum(h['level'] == 2 for h in week)}"
+    )
+    lines.append(f"En attente du digest : {len(st['pending_digest'])}")
+    lines.append(f"Watchlist : {len(bot.watchlist.products)} produits · sourdines : {len(st['mutes'])}")
+    lines.append(f"KEV connues : {len(st['kev_known'])}")
+    if st["source_errors"]:
+        lines.append("⚠️ Sources en erreur : " + ", ".join(st["source_errors"]))
+    else:
+        lines.append("✅ Toutes les sources répondent")
+    return "\n".join(lines)
+
+
+HANDLERS: Dict[str, Callable] = {
+    "start": cmd_help,
+    "help": cmd_help,
+    "aide": cmd_help,
+    "watch": cmd_watch,
+    "unwatch": cmd_unwatch,
+    "list": cmd_list,
+    "cve": cmd_cve,
+    "search": cmd_search,
+    "digest": cmd_digest,
+    "mute": cmd_mute,
+    "unmute": cmd_unmute,
+    "threshold": cmd_threshold,
+    "status": cmd_status,
+}
+
+
+def handle_text(bot: "Bot", text: str) -> None:
+    text = text.strip()
+    if not text.startswith("/"):
+        return
+    head, _, arg = text.partition(" ")
+    name = head[1:].split("@")[0].lower()
+    handler = HANDLERS.get(name)
+    if not handler:
+        bot.tg.send(f"Commande inconnue : {escape(head)}. /help")
+        return
+    try:
+        reply = handler(bot, arg.strip())
+    except Exception as exc:  # une commande ne doit jamais faire tomber le run
+        log.exception("commande %s", name)
+        reply = f"❌ Erreur : {escape(str(exc)[:200])}"
+    if reply:
+        bot.tg.send(reply)
+
+
+def process_updates(bot: "Bot") -> int:
+    updates = bot.tg.get_updates(bot.state["tg_offset"])
+    handled = 0
+    for u in updates:
+        bot.state["tg_offset"] = u["update_id"] + 1
+        msg = u.get("message") or {}
+        chat = str((msg.get("chat") or {}).get("id", ""))
+        if chat != bot.tg.chat_id:
+            log.warning("Message ignoré d'un chat non autorisé")
+            continue
+        if msg.get("text"):
+            handle_text(bot, msg["text"])
+            handled += 1
+    return handled

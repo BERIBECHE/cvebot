@@ -1,0 +1,45 @@
+name: CVE daily digest
+
+on:
+  schedule:
+    - cron: "0 6 * * 1-5"   # 07:00 Paris (hiver) / 08:00 (été), du lundi au vendredi
+  workflow_dispatch:
+
+concurrency:
+  group: cvebot-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Digest et ré-évaluation EPSS / KEV
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m cvebot.main digest
+
+      - name: Sauvegarde de l'état
+        if: always()
+        run: |
+          git config user.name "cvebot"
+          git config user.email "cvebot@users.noreply.github.com"
+          git add state/state.json
+          git diff --cached --quiet || git commit -m "chore(state): digest [skip ci]"
+          git pull --rebase --quiet || true
+          git push

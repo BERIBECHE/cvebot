@@ -1,0 +1,144 @@
+"""Run complet avec sources et Telegram simulés."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import cvebot.main as main_mod
+from cvebot.sources.nvd import parse_cve
+from conftest import nvd_item
+
+CONFIG = os.path.join(os.path.dirname(__file__), "..", "config", "watchlist.yml")
+
+
+class FakeTG:
+    chat_id = "42"
+
+    def __init__(self):
+        self.messages = []
+        self.updates = []
+
+    def send(self, text, keyboard=None, silent=False, chat_id=None):
+        self.messages.append({"text": text, "silent": silent})
+
+    def get_updates(self, offset):
+        out, self.updates = self.updates, []
+        return out
+
+
+class FakeNVD:
+    def __init__(self, items):
+        self.items = items
+
+    def fetch_modified(self, start, end):
+        return [parse_cve(i) for i in self.items]
+
+    def get_cve(self, cve_id):
+        return None
+
+    def search(self, kw, days=7):
+        return [parse_cve(i) for i in self.items]
+
+
+@pytest.fixture
+def bot(tmp_path, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_kev", lambda s: {"CVE-OLD-KEV": {"cveID": "CVE-OLD-KEV"}})
+    monkeypatch.setattr(main_mod, "fetch_epss", lambda ids, s: {})
+    monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
+    b = main_mod.Bot(CONFIG, str(tmp_path / "state.json"), dry_run=True)
+    b.dry_run = False  # on veut sauver l'état et traiter les commandes, mais via FakeTG
+    b.tg = FakeTG()
+    return b
+
+
+def run_with(bot, items, monkeypatch, kev=None, epss=None):
+    if kev is not None:
+        monkeypatch.setattr(main_mod, "fetch_kev", lambda s: kev)
+    if epss is not None:
+        monkeypatch.setattr(main_mod, "fetch_epss", lambda ids, s: epss)
+    bot.nvd = FakeNVD(items)
+    bot.tg.messages.clear()
+    return bot.run()
+
+
+def test_alert_then_no_duplicate(bot, monkeypatch):
+    items = [
+        nvd_item("CVE-2026-1000"),  # Fortinet 9.8 -> HAUTE (EPSS faible)
+        nvd_item("CVE-2026-1001", desc="Zabbix XSS", cpe="cpe:2.3:a:zabbix:zabbix:*:*:*:*:*:*:*:*", score=5.4,
+                 vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N"),  # -> digest
+        nvd_item("CVE-2026-1002", desc="WordPress plugin bug", cpe="cpe:2.3:a:x:wp:*:*:*:*:*:*:*:*"),  # ignorée
+    ]
+    stats = run_with(bot, items, monkeypatch)
+    assert stats["alerts"] == 1
+    assert "CVE-2026-1000" in bot.tg.messages[0]["text"] and bot.tg.messages[0]["silent"]
+    assert [p["id"] for p in bot.state["pending_digest"]] == ["CVE-2026-1001"]
+
+    run_with(bot, items, monkeypatch)
+    assert bot.tg.messages == []  # rien de renvoyé
+
+
+def test_new_kev_entry_escalates(bot, monkeypatch):
+    run_with(bot, [nvd_item("CVE-2026-2000")], monkeypatch)  # 1er run : initialise kev_known
+    kev = {"CVE-OLD-KEV": {}, "CVE-2026-2000": {"cveID": "CVE-2026-2000", "dueDate": "2026-12-30"}}
+    run_with(bot, [nvd_item("CVE-2026-2000")], monkeypatch, kev=kev)
+    texts = [m["text"] for m in bot.tg.messages]
+    assert len(texts) == 1 and "ESCALADE" in texts[0] and "CRITIQUE" in texts[0]
+    assert not bot.tg.messages[0]["silent"]
+
+
+def test_old_cve_retouched_by_nvd_is_ignored(bot, monkeypatch):
+    old = (datetime.now(timezone.utc) - timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%S.000")
+    stats = run_with(bot, [nvd_item("CVE-2023-9999", published=old)], monkeypatch)
+    assert stats["alerts"] == 0
+
+
+def test_grouping_patch_tuesday(bot, monkeypatch):
+    items = [
+        nvd_item(f"CVE-2026-30{i:02d}", desc="Windows RCE", cpe="cpe:2.3:o:microsoft:windows_11_24h2:*:*:*:*:*:*:*:*",
+                 score=8.8)
+        for i in range(12)
+    ]
+    stats = run_with(bot, items, monkeypatch)
+    assert stats["alerts"] == 12
+    assert len(bot.tg.messages) == 1 and "12 CVE HAUTES" in bot.tg.messages[0]["text"]
+
+
+def test_mute_and_commands(bot, monkeypatch):
+    bot.tg.updates = [
+        {"update_id": 10, "message": {"chat": {"id": 42}, "text": "/mute fortinet 2d"}},
+        {"update_id": 11, "message": {"chat": {"id": 999}, "text": "/unwatch zabbix"}},  # chat non autorisé
+        {"update_id": 12, "message": {"chat": {"id": 42}, "text": "/watch Rocket.Chat"}},
+    ]
+    stats = run_with(bot, [nvd_item("CVE-2026-4000")], monkeypatch)
+    assert stats["alerts"] == 0  # Fortinet en sourdine
+    assert bot.state["tg_offset"] == 13
+    assert bot.watchlist.find("Zabbix") is not None
+    assert bot.watchlist.find("Rocket.Chat") is not None
+    texts = " ".join(m["text"] for m in bot.tg.messages)
+    assert "sourdine" in texts and "ajouté" in texts
+
+
+def test_source_error_reported_once(bot, monkeypatch):
+    def boom(s):
+        raise RuntimeError("HTTP 503")
+
+    monkeypatch.setattr(main_mod, "fetch_certfr", boom)
+    run_with(bot, [], monkeypatch)
+    run_with(bot, [], monkeypatch)
+    assert bot.tg.messages == []  # déjà signalé au run précédent
+    assert "CERT-FR" in bot.state["source_errors"]
+    monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
+    run_with(bot, [], monkeypatch)
+    assert "de nouveau disponible" in bot.tg.messages[0]["text"]
+
+
+def test_digest_escalation_on_epss(bot, monkeypatch):
+    run_with(bot, [nvd_item("CVE-2026-5000")], monkeypatch)  # HAUTE
+    monkeypatch.setattr(main_mod, "fetch_epss", lambda ids, s: {"CVE-2026-5000": (0.35, 0.99)})
+    bot.tg.messages.clear()
+    bot.digest()
+    texts = [m["text"] for m in bot.tg.messages]
+    assert any("ESCALADE" in t and "CRITIQUE" in t for t in texts)
+    assert "Digest" in texts[-1]

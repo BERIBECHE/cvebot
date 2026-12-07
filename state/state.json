@@ -2106,12 +2106,12 @@
   "CVE-2026-96951",
   "CVE-2026-97229"
  ],
- "last_nvd_check": "2026-12-07T21:51:08+00:00",
- "last_run": "2026-12-07T21:51:08+00:00",
+ "last_nvd_check": "2026-12-07T21:52:44+00:00",
+ "last_run": "2026-12-07T21:52:44+00:00",
  "last_run_stats": {
-  "alerts": 41,
-  "matched": 239,
-  "nvd": 2236
+  "alerts": 0,
+  "matched": 0,
+  "nvd": 3
  },
  "mutes": {},
  "pending_digest": [

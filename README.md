@@ -71,6 +71,7 @@ de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tou
 | `/list` | watchlist et seuils |
 | `/cve CVE-2024-3400` | fiche complète d'une CVE |
 | `/search <mot>` | CVE publiées ces 7 derniers jours |
+| `/last [CVE]` | renvoyer la dernière alerte (ou une CVE précise), traduite |
 | `/digest` | envoyer le digest maintenant |
 | `/mute <produit\|éditeur\|CVE> [12h\|7d\|2w]` / `/unmute` | mettre en sourdine (éditeurs : `microsoft`, `fortinet`, `cisco`) |
 | `/threshold <cvss>` / `/threshold reset` | seuil d'alerte immédiate |

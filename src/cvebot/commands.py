@@ -27,6 +27,7 @@ COMMANDS = [
     {"command": "list", "description": "Afficher la watchlist"},
     {"command": "cve", "description": "Fiche d'une CVE : /cve CVE-2024-3400"},
     {"command": "search", "description": "CVE des 7 derniers jours : /search fortios"},
+    {"command": "last", "description": "Renvoyer la dernière alerte (ou /last CVE-…)"},
     {"command": "digest", "description": "Envoyer le digest maintenant"},
     {"command": "mute", "description": "Sourdine produit, éditeur ou CVE : /mute microsoft 2d"},
     {"command": "unmute", "description": "Retirer une sourdine"},
@@ -134,6 +135,10 @@ def cmd_search(bot: "Bot", arg: str) -> str:
     return "\n".join(lines)
 
 
+def cmd_last(bot: "Bot", arg: str) -> str:
+    return bot.resend(arg or None)
+
+
 def cmd_digest(bot: "Bot", arg: str) -> None:
     bot.send_digest()
 
@@ -232,6 +237,7 @@ HANDLERS: Dict[str, Callable] = {
     "list": cmd_list,
     "cve": cmd_cve,
     "search": cmd_search,
+    "last": cmd_last,
     "digest": cmd_digest,
     "mute": cmd_mute,
     "unmute": cmd_unmute,

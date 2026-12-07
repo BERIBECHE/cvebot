@@ -188,3 +188,19 @@ def test_alerts_are_translated(bot, monkeypatch):
     bot.nvd = FakeNVD([nvd_item("CVE-2026-8000")])
     bot.run()
     assert "FR: A heap overflow" in bot.tg.messages[0]["text"]
+
+
+def test_last_resends_translated(bot, monkeypatch):
+    from conftest import nvd_item
+    from cvebot.sources.nvd import parse_cve
+    bot.nvd = FakeNVD([nvd_item("CVE-2026-8100")])
+    bot.run()
+    bot.translator = Translator("abc:fx", bot.state["translations"], FakeDeepL())
+    bot.nvd.get_cve = lambda cid: parse_cve(nvd_item(cid))
+    bot.tg.messages.clear()
+    bot.tg.updates = [{"update_id": 1, "message": {"chat": {"id": 42}, "text": "/last"}}]
+    bot.nvd.items = []
+    bot.run()
+    assert len(bot.tg.messages) == 1
+    t = bot.tg.messages[0]["text"]
+    assert t.startswith("🔁 <b>Renvoi</b>") and "CVE-2026-8100" in t and "FR: A heap overflow" in t

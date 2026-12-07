@@ -524,6 +524,26 @@ class Bot:
         self.tg.send(format_digest(pending, counts, escalations), silent=True)
         self.state["pending_digest"] = []
 
+    def resend(self, cve_id: Optional[str] = None) -> str:
+        """Renvoie une alerte déjà envoyée (par défaut la dernière), avec les données et la traduction du moment."""
+        hist = self.state["history"]
+        if not cve_id:
+            if not hist:
+                return "Aucune alerte envoyée pour l'instant."
+            cve_id = hist[-1]["id"]
+        cve_id = cve_id.strip().upper()
+        prev = self.state["seen"].get(cve_id, {})
+        cve = self.nvd.get_cve(cve_id) if cve_id.startswith("CVE-") else None
+        if cve is None:
+            return f"{cve_id} introuvable dans la NVD."
+        self.enrich([cve])
+        products = [p for p in self.watchlist.products if p.name in prev.get("products", [])] or self.watchlist.match(cve)
+        level = Level(prev["level"]) if prev.get("level") else (self.level_for(cve, products) or Level.MEDIUM)
+        self.translate_cves([cve], 500)
+        text, kb = format_cve(cve, level, [p.name for p in products])
+        self.tg.send("🔁 <b>Renvoi</b>\n" + text, kb, silent=True)
+        return ""
+
     def digest(self) -> None:
         self.handle_commands()
         self.send_digest()
@@ -534,7 +554,8 @@ class Bot:
 
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(prog="cvebot", description="Bot Telegram de veille CVE")
-    parser.add_argument("mode", choices=["run", "digest", "set-commands"], nargs="?", default="run")
+    parser.add_argument("mode", choices=["run", "digest", "resend", "set-commands"], nargs="?", default="run")
+    parser.add_argument("cve", nargs="?", help="pour resend : ID CVE (défaut : dernière alerte)")
     parser.add_argument("--dry-run", action="store_true", help="affiche les messages sans les envoyer ni sauver l'état")
     parser.add_argument("--since", help="fenêtre NVD forcée, ex. 48h ou 7d")
     parser.add_argument("--loop", type=int, default=0, help="mode daemon (VPS) : relance toutes les N secondes")
@@ -556,6 +577,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         print("Commandes enregistrées auprès de Telegram.")
     elif args.mode == "digest":
         bot.digest()
+    elif args.mode == "resend":
+        msg = bot.resend(args.cve)
+        if msg:
+            print(msg)
+        if not bot.dry_run:
+            bot.state.save()
     else:
         since = parse_duration(args.since) if args.since else None
         while True:

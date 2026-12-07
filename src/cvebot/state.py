@@ -87,6 +87,5 @@ class State:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=1, sort_keys=True)
-            f.write("\n")
+            json.dump(self.data, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         os.replace(tmp, self.path)

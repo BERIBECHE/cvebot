@@ -1,12 +1,29 @@
-"""Mise en forme des messages Telegram (parse_mode=HTML)."""
+"""Mise en forme des messages Telegram (parse_mode=HTML).
+
+Principe : l'essentiel d'abord, en mots simples (quoi, gravité, exploitée ?, que faire),
+le technique dans un bloc dépliable, des hashtags pour retrouver l'historique d'un produit.
+"""
 from __future__ import annotations
 
-from html import escape
+from datetime import datetime
+import html
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .insights import Insight, access_words, classify, clean_desc, product_tag, risk_bar, slug
+
+
+def escape(text: str) -> str:
+    """Texte : apostrophes et guillemets laissés lisibles."""
+    return html.escape(text or "", quote=False)
+
+
+def attr(text: str) -> str:
+    """Valeur d'attribut HTML (href)."""
+    return html.escape(text or "", quote=True)
 from .models import CVE, Level
 
 TG_LIMIT = 4096
+BUDGET = 3900  # marge sous la limite Telegram (les balises comptent)
 Keyboard = Optional[List[List[Dict[str, str]]]]
 
 VECTOR_LABELS = {
@@ -14,14 +31,26 @@ VECTOR_LABELS = {
     "PR": {"N": "sans authentification", "L": "privilèges faibles", "H": "privilèges élevés"},
     "UI": {"N": "sans interaction", "R": "interaction utilisateur", "P": "interaction passive", "A": "interaction active"},
 }
+MONTHS_FR = {
+    "Jan": "janvier", "Feb": "février", "Mar": "mars", "Apr": "avril", "May": "mai", "Jun": "juin",
+    "Jul": "juillet", "Aug": "août", "Sep": "septembre", "Oct": "octobre", "Nov": "novembre", "Dec": "décembre",
+}
+MONTHS_NUM = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+              "novembre", "décembre"]
+DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+SEVERITY_FR = {
+    "critical": "critique", "high": "haute", "important": "importante", "medium": "moyenne",
+    "moderate": "modérée", "low": "faible", "informational": "informative",
+}
+LEVEL_WORD = {Level.CRITICAL: "critique", Level.HIGH: "haute", Level.MEDIUM: "moyenne"}
 
 
+# ---------------------------------------------------------------- utilitaires
 def describe_vector(vector: Optional[str]) -> str:
     if not vector:
         return ""
     parts = dict(p.split(":", 1) for p in vector.split("/") if ":" in p)
     out = [VECTOR_LABELS[k][parts[k]] for k in ("AV", "PR", "UI") if parts.get(k) in VECTOR_LABELS[k]]
-    # Ancien format v2 : Au au lieu de PR
     if "Au" in parts and "PR" not in parts:
         out.append("sans authentification" if parts["Au"] == "N" else "authentification requise")
     return ", ".join(out)
@@ -32,169 +61,74 @@ def is_remote_unauth(vector: Optional[str]) -> bool:
 
 
 def truncate(text: str, n: int) -> str:
-    text = " ".join(text.split())
+    text = " ".join((text or "").split())
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
-
-
-def pick_refs(cve: CVE) -> List[Tuple[str, str]]:
-    refs: List[Tuple[str, str]] = []
-    advisory = next((r["url"] for r in cve.references if "Vendor Advisory" in r["tags"]), None)
-    patch = next((r["url"] for r in cve.references if "Patch" in r["tags"] and r["url"] != advisory), None)
-    exploit = next((r["url"] for r in cve.references if "Exploit" in r["tags"]), None)
-    if advisory:
-        refs.append(("📄 Avis éditeur", advisory))
-    if patch:
-        refs.append(("🩹 Correctif", patch))
-    if exploit:
-        refs.append(("💥 Exploit/PoC", exploit))
-    return refs
-
-
-def cve_keyboard(cve: CVE) -> Keyboard:
-    row1 = [{"text": "NVD", "url": cve.nvd_url}, {"text": "CVE.org", "url": f"https://www.cve.org/CVERecord?id={cve.id}"}]
-    if cve.kev:
-        row1.append({"text": "CISA KEV", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"})
-    rows = [row1]
-    extra = [{"text": t, "url": u} for t, u in pick_refs(cve)]
-    if extra:
-        rows.append(extra)
-    return rows
 
 
 def format_cvss(cvss: Optional[float], version: Optional[str] = None, source: Optional[str] = None) -> str:
     if cvss is None:
-        return "non scorée (analyse NVD en attente)"
+        return "non scorée"
     extra = ", ".join(x for x in (f"v{version}" if version else "", source or "") if x)
     return f"{cvss:.1f}" + (f" ({extra})" if extra else "")
 
 
-def format_cve(cve: CVE, level: Level, product_names: Sequence[str], escalated: bool = False) -> Tuple[str, Keyboard]:
-    head = f"{level.emoji} <b>{level.label}</b>"
-    if escalated:
-        head = f"⬆️ <b>ESCALADE</b> → {head}"
-    lines = [f"{head} — <a href=\"{cve.nvd_url}\">{escape(cve.id)}</a>"]
-
-    if product_names:
-        lines.append(f"<b>Produits :</b> {escape(', '.join(product_names))}")
-    elif cve.kev:
-        lines.append(f"<b>Produit :</b> {escape(cve.kev.get('vendorProject', ''))} {escape(cve.kev.get('product', ''))}")
-
-    cvss_line = f"<b>CVSS :</b> {format_cvss(cve.cvss, cve.cvss_version, cve.cvss_source)}"
-    vec = describe_vector(cve.cvss_vector)
-    if vec:
-        cvss_line += f" · {escape(vec)}"
-    if is_remote_unauth(cve.cvss_vector):
-        cvss_line += " ⚠️"
-    lines.append(cvss_line)
-
-    if cve.epss is not None:
-        pct = f" (percentile {cve.epss_percentile * 100:.0f})" if cve.epss_percentile is not None else ""
-        lines.append(f"<b>EPSS :</b> {cve.epss * 100:.2f} %{pct}")
-
-    if getattr(cve, "vendor_note", None):
-        lines.append(cve.vendor_note)
-
-    if cve.kev:
-        due = cve.kev.get("dueDate")
-        ransom = cve.kev.get("knownRansomwareCampaignUse", "").lower() == "known"
-        kev_line = "🚨 <b>Exploitée activement (CISA KEV)</b>"
-        if due:
-            kev_line += f" — échéance {escape(due)}"
-        if ransom:
-            kev_line += "\n💀 <b>Utilisée par des ransomwares</b>"
-        lines.append(kev_line)
-        action = cve.kev.get("requiredAction_fr") or cve.kev.get("requiredAction")
-        if action:
-            lines.append(f"<b>Action :</b> {escape(truncate(action, 200))}")
-
-    if cve.cwes:
-        lines.append(f"<b>CWE :</b> {escape(', '.join(cve.cwes[:3]))}")
-    if cve.published:
-        lines.append(f"<b>Publiée :</b> {escape(cve.published[:10])}")
-
-    desc = cve.description_fr or cve.description or (cve.kev or {}).get("shortDescription", "")
-    if desc:
-        lines.append("")
-        lines.append(f"<i>{escape(truncate(desc, 500))}</i>")
-    return "\n".join(lines), cve_keyboard(cve)
+def severity_fr(s: str) -> str:
+    return SEVERITY_FR.get((s or "").lower(), s or "")
 
 
-def format_group(product: str, items: List[Tuple[CVE, Level]]) -> str:
-    items = sorted(items, key=lambda x: (x[0].cvss or 0), reverse=True)
-    lines = [f"🟠 <b>{len(items)} CVE HAUTES — {escape(product)}</b>", ""]
-    for cve, _ in items[:40]:
-        flag = " ⚠️" if is_remote_unauth(cve.cvss_vector) else ""
-        lines.append(
-            f"• <a href=\"{cve.nvd_url}\">{escape(cve.id)}</a> — {format_cvss(cve.cvss)}{flag}"
-            f" — {escape(truncate(cve.description_fr or cve.description, 100))}"
-        )
-    if len(items) > 40:
-        lines.append(f"… et {len(items) - 40} autres")
-    lines.append("")
-    lines.append("⚠️ = exploitable à distance sans authentification")
-    return "\n".join(lines)
+def ms_doc_label(doc_id: str) -> str:
+    year, _, mon = doc_id.partition("-")
+    return f"{MONTHS_FR.get(mon, mon)} {year}"
 
 
-def format_certfr_alert(item: Dict) -> Tuple[str, Keyboard]:
-    lines = [f"🇫🇷 🔴 <b>Alerte CERT-FR</b>", f"<b>{escape(item['title'])}</b>"]
-    if item.get("cves"):
-        lines.append(f"<b>CVE :</b> {escape(', '.join(item['cves'][:10]))}")
-    if item.get("summary"):
-        lines.append("")
-        lines.append(f"<i>{escape(truncate(item['summary'], 500))}</i>")
-    return "\n".join(lines), [[{"text": "Lire l'alerte", "url": item["link"]}]]
+def date_fr(iso_date: str) -> str:
+    try:
+        d = datetime.fromisoformat(iso_date[:10])
+        return f"{d.day} {MONTHS_NUM[d.month - 1]} {d.year}"
+    except (ValueError, IndexError):
+        return iso_date[:10]
 
 
-def format_source_error(source: str, error: str, recovered: bool = False) -> str:
-    if recovered:
-        return f"✅ Source <b>{escape(source)}</b> de nouveau disponible."
-    return f"⚠️ Source <b>{escape(source)}</b> en erreur :\n<code>{escape(truncate(error, 300))}</code>"
+def day_title(d: datetime) -> str:
+    return f"{DAYS[d.weekday()]} {d.day} {MONTHS_NUM[d.month - 1]}"
 
 
-def format_digest(pending: List[Dict], counts: Dict[int, int], escalations: int = 0) -> str:
-    cves = [p for p in pending if p.get("type") == "cve"]
-    avis = [p for p in pending if p.get("type") == "certfr"]
-    vendors = [p for p in pending if p.get("type") == "vendor"]
-    lines = ["📰 <b>Digest CVE — dernières 24 h</b>", ""]
-    lines.append(
-        f"Alertes envoyées : 🔴 {counts.get(3, 0)} · 🟠 {counts.get(2, 0)}"
-        + (f" · ⬆️ {escalations} escalade(s)" if escalations else "")
-    )
-    if cves:
-        lines += ["", f"🟡 <b>{len(cves)} CVE de criticité moyenne / non scorées</b>"]
-        by_prod: Dict[str, List[Dict]] = {}
-        for c in cves:
-            by_prod.setdefault((c.get("products") or ["Divers"])[0], []).append(c)
-        for prod in sorted(by_prod):
-            lines.append(f"\n<b>{escape(prod)}</b>")
-            for c in sorted(by_prod[prod], key=lambda x: x.get("cvss") or 0, reverse=True)[:15]:
-                lines.append(
-                    f"• <a href=\"https://nvd.nist.gov/vuln/detail/{escape(c['id'])}\">{escape(c['id'])}</a>"
-                    f" — {format_cvss(c.get('cvss'))} — {escape(truncate(c.get('desc', ''), 80))}"
-                )
-            if len(by_prod[prod]) > 15:
-                lines.append(f"  … et {len(by_prod[prod]) - 15} autres")
-    if avis:
-        lines += ["", f"🇫🇷 <b>Avis CERT-FR concernant ta watchlist ({len(avis)})</b>"]
-        for a in avis[:25]:
-            lines.append(f"• <a href=\"{escape(a['link'])}\">{escape(a['title'])}</a>")
-    if vendors:
-        lines += ["", f"📢 <b>Avis éditeurs de sévérité moyenne ({len(vendors)})</b>"]
-        for a in vendors[:30]:
-            sev = f" — {escape(a['severity'])}" if a.get("severity") else ""
-            lines.append(f"• {escape(a['vendor'])} : <a href=\"{escape(a['link'])}\">{escape(truncate(a['title'], 110))}</a>{sev}")
-    if not cves and not avis and not vendors:
-        lines += ["", "Rien d'autre à signaler. ✅"]
-    return "\n".join(lines)
+def hashtags(tags: Sequence[str]) -> str:
+    seen: List[str] = []
+    for t in tags:
+        if t and t not in seen:
+            seen.append(t)
+    return " ".join(f"#{t}" for t in seen)
+
+
+def fold(lines: Sequence[str]) -> str:
+    """Bloc dépliable Telegram : replié par défaut, un appui l'ouvre."""
+    body = "\n".join(lines).strip()
+    return f"<blockquote expandable>{body}</blockquote>" if body else ""
+
+
+def fit(head: List[str], folded: List[str], tail: List[str], limit: int = BUDGET, more: str = "… et {n} autres") -> str:
+    """Assemble un message sous la limite Telegram : on remplit le bloc replié tant qu'il reste de la place."""
+    fixed = len("\n".join(head + tail)) + 60
+    kept: List[str] = []
+    for i, line in enumerate(folded):
+        if fixed + len("\n".join(kept + [line])) > limit:
+            kept.append(more.format(n=len(folded) - i))
+            break
+        kept.append(line)
+    parts = list(head)
+    if kept:
+        parts.append(fold(kept))
+    return "\n".join(parts + tail)
 
 
 def split_message(text: str, limit: int = TG_LIMIT) -> List[str]:
-    """Découpe sur les sauts de ligne pour ne jamais casser une balise HTML."""
+    """Découpe sur les sauts de ligne (secours : les messages sont normalement construits sous la limite)."""
     if len(text) <= limit:
         return [text]
     chunks, cur = [], ""
     for line in text.split("\n"):
-        while len(line) > limit:  # ligne seule trop longue (rare)
+        while len(line) > limit:
             if cur:
                 chunks.append(cur)
                 cur = ""
@@ -211,59 +145,141 @@ def split_message(text: str, limit: int = TG_LIMIT) -> List[str]:
     return chunks
 
 
-# ---------------------------------------------------------------- avis éditeurs
-MONTHS_FR = {
-    "Jan": "janvier", "Feb": "février", "Mar": "mars", "Apr": "avril", "May": "mai", "Jun": "juin",
-    "Jul": "juillet", "Aug": "août", "Sep": "septembre", "Oct": "octobre", "Nov": "novembre", "Dec": "décembre",
-}
-SEVERITY_FR = {
-    "critical": "Critique", "high": "Haute", "important": "Importante", "medium": "Moyenne",
-    "moderate": "Modérée", "low": "Faible", "informational": "Informatif",
-}
+# ---------------------------------------------------------------- alerte CVE
+def pick_refs(cve: CVE) -> List[Tuple[str, str]]:
+    refs: List[Tuple[str, str]] = []
+    patch = next((r["url"] for r in cve.references if "Patch" in r["tags"]), None)
+    advisory = next((r["url"] for r in cve.references if "Vendor Advisory" in r["tags"] and r["url"] != patch), None)
+    exploit = next((r["url"] for r in cve.references if "Exploit" in r["tags"]), None)
+    if patch:
+        refs.append(("🩹 Correctif", patch))
+    if advisory:
+        refs.append(("📄 Avis éditeur", advisory))
+    if exploit:
+        refs.append(("💥 Exploit", exploit))
+    return refs
 
 
-def severity_fr(s: str) -> str:
-    return SEVERITY_FR.get((s or "").lower(), s or "")
+def cve_keyboard(cve: CVE) -> Keyboard:
+    row = [{"text": t, "url": u} for t, u in pick_refs(cve)][:2]
+    row.append({"text": "🔍 Détails", "url": cve.nvd_url})
+    rows = [row]
+    if cve.kev:
+        rows.append([{"text": "🚨 Catalogue CISA", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"}])
+    return rows
 
 
-def ms_doc_label(doc_id: str) -> str:
-    year, _, mon = doc_id.partition("-")
-    return f"{MONTHS_FR.get(mon, mon)} {year}"
+def technical_lines(cve: CVE, vendor_note: str = "") -> List[str]:
+    lines = []
+    desc = clean_desc(cve.description_fr or cve.description or (cve.kev or {}).get("shortDescription", ""))
+    if desc:
+        lines += [escape(truncate(desc, 600)), ""]
+    meta = [f"<code>{escape(cve.id)}</code>"]
+    if cve.published:
+        meta.append(f"publiée le {date_fr(cve.published)}")
+    if cve.cwes:
+        meta.append(escape(", ".join(cve.cwes[:2])))
+    lines.append(" · ".join(meta))
+    if cve.cvss is not None:
+        tech = f"CVSS {format_cvss(cve.cvss, cve.cvss_version, cve.cvss_source)}"
+        if cve.cvss_vector:
+            tech += f" <code>{escape(cve.cvss_vector)}</code>"
+        lines.append(tech)
+    if cve.epss is not None:
+        pct = f", percentile {cve.epss_percentile * 100:.0f}" if cve.epss_percentile is not None else ""
+        lines.append(f"EPSS {cve.epss * 100:.2f} %{pct}")
+    if vendor_note:
+        lines.append(vendor_note)
+    return lines
 
 
-def format_advisory(adv, level: Level, title: str, summary: str) -> Tuple[str, Keyboard]:
-    icon = {"Fortinet": "🛡", "Cisco": "🌉"}.get(adv.vendor, "📢")
-    lines = [f"{level.emoji} <b>{level.label}</b> — {icon} <b>Avis {escape(adv.vendor)}</b>", f"<b>{escape(title)}</b>"]
-    if adv.cvss is not None:
-        lines.append(f"<b>CVSS :</b> {adv.cvss:.1f}")
-    if adv.rating:
-        lines.append(f"<b>Sévérité éditeur :</b> {escape(severity_fr(adv.rating))}")
-    if adv.cves:
-        lines.append(f"<b>CVE :</b> {escape(', '.join(adv.cves[:8]))}")
-    if summary:
-        lines += ["", f"<i>{escape(truncate(summary, 600))}</i>"]
-    return "\n".join(lines), [[{"text": f"Avis {adv.vendor}", "url": adv.link}]]
-
-
-def format_ms_zero_day(v, title: str, escalated: bool = False) -> Tuple[str, Keyboard]:
-    head = "🔴 <b>CRITIQUE</b> — 🪟 <b>Zero-day Microsoft</b>"
+def format_cve(
+    cve: CVE,
+    level: Level,
+    ins: Insight,
+    escalated: bool = False,
+    reason: str = "",
+    prefix: str = "",
+) -> Tuple[str, Keyboard]:
+    lines = []
+    if prefix:
+        lines.append(prefix)
     if escalated:
-        head = "⬆️ <b>ESCALADE</b> → " + head
-    lines = [head, f"<b>{escape(v.cve)}</b> — {escape(title)}"]
-    if v.component:
-        lines.append(f"<b>Composant :</b> {escape(v.component)}")
-    cv = f"<b>CVSS :</b> {format_cvss(v.cvss)}"
-    vec = describe_vector(v.vector)
-    if vec:
-        cv += f" · {escape(vec)}"
-    lines.append(cv + (" ⚠️" if is_remote_unauth(v.vector) else ""))
-    lines.append(f"<b>Sévérité Microsoft :</b> {escape(severity_fr(v.severity))}")
-    lines.append("🚨 <b>Exploitée activement selon Microsoft</b> — appliquer le correctif en priorité")
+        why = reason or ("entrée dans la liste des failles exploitées" if cve.kev else "risque d'exploitation en hausse")
+        lines.append(f"⬆️ <b>Escalade</b> — {escape(why)}")
+    lines.append(f"{level.emoji} <b>{escape(ins.label)} — {escape(ins.impact)}</b>")
+    sub = ins.risk + (f" · {ins.access}" if ins.access else "")
+    lines.append(escape(sub))
+    lines.append(f"<b>Exploitée ?</b> {ins.exploitation}")
+    lines.append(f"<b>À faire :</b> {escape(truncate(ins.action, 220))}")
+    lines.append(fold(technical_lines(cve, getattr(cve, "vendor_note", ""))))
+    lines.append(hashtags(ins.tags + [slug(LEVEL_WORD[level])]))
+    return "\n".join(l for l in lines if l is not None), cve_keyboard(cve)
+
+
+def group_line(cve: CVE, ins: Insight) -> str:
+    score = f"{cve.cvss:.1f}" if cve.cvss is not None else "—"
+    flag = " 🌐" if ins.remote_unauth else ""
+    desc = truncate(clean_desc(cve.description_fr or cve.description), 80)
+    return f"{ins.impact_emoji} <b>{score}</b>{flag} <a href=\"{cve.nvd_url}\">{escape(ins.impact)}</a> — {escape(desc)}"
+
+
+def impact_summary(insights: Sequence[Insight], top: int = 4) -> str:
+    counts: Dict[Tuple[str, str], int] = {}
+    for i in insights:
+        counts[(i.impact_emoji, i.impact)] = counts.get((i.impact_emoji, i.impact), 0) + 1
+    parts = [f"{e} {escape(lbl)}" + (f" ×{n}" if n > 1 else "") for (e, lbl), n in sorted(counts.items(), key=lambda x: -x[1])[:top]]
+    return " · ".join(parts)
+
+
+def format_group(product: str, items: List[Tuple[CVE, Insight]]) -> str:
+    items = sorted(items, key=lambda x: (x[1].remote_unauth, x[0].cvss or 0), reverse=True)
+    head = [
+        f"🟠 <b>{escape(product)} — {len(items)} failles importantes</b>",
+        impact_summary([i for _, i in items]),
+        "",
+    ]
+    head += [group_line(c, i) for c, i in items[:5]]
+    rest = [group_line(c, i) for c, i in items[5:]]
+    tail = ["🌐 = exploitable à distance sans compte", hashtags([slug(product), "haute"])]
+    return fit(head, rest, tail)
+
+
+# ---------------------------------------------------------------- avis éditeurs
+def format_advisory(adv, level: Level, title: str, summary: str) -> Tuple[str, Keyboard]:
+    key, emoji, impact = classify(f"{adv.title} {adv.summary}")
+    lines = [f"{level.emoji} <b>{escape(adv.vendor)} — {escape(impact)}</b>", escape(title)]
+    if adv.cvss is not None:
+        lines.append(escape(risk_bar(adv.cvss)))
+    if adv.rating:
+        lines.append(f"Sévérité {escape(adv.vendor)} : <b>{escape(severity_fr(adv.rating))}</b>")
+    lines.append(f"<b>À faire :</b> appliquer le correctif {escape(adv.vendor)} (voir l'avis)")
+    tech = [escape(truncate(summary, 600))] if summary else []
+    if adv.cves:
+        tech += ["", " · ".join(f"<code>{escape(c)}</code>" for c in adv.cves[:8])]
+    lines.append(fold(tech))
+    lines.append(hashtags([slug(adv.vendor), slug(LEVEL_WORD[level]), "avis_editeur"]))
+    return "\n".join(l for l in lines if l), [[{"text": f"📄 Avis {adv.vendor}", "url": adv.link}]]
+
+
+def format_ms_zero_day(v, title: str, escalated: bool = False, month: str = "") -> Tuple[str, Keyboard]:
+    key, emoji, impact = classify(v.title, v.cwe, "AV:N" in (v.vector or ""))
+    lines = []
+    if escalated:
+        lines.append("⬆️ <b>Escalade</b> — Microsoft signale désormais une exploitation active")
+    lines.append(f"🔴 <b>{escape(v.component or 'Microsoft')} — {escape(impact)}</b>")
+    sub = risk_bar(v.cvss) + (f" · {access_words(v.vector)}" if v.vector else "")
+    lines.append(escape(sub))
+    lines.append("<b>Exploitée ?</b> 🚨 <b>Oui, zero-day</b> (selon Microsoft)")
+    lines.append(f"<b>À faire :</b> installer en priorité les mises à jour Microsoft{(' de ' + escape(month)) if month else ''}")
+    tech = [escape(title), "", f"<code>{escape(v.cve)}</code> · sévérité Microsoft : {escape(severity_fr(v.severity))}"]
     if v.disclosed:
-        lines.append("📣 Divulguée publiquement")
+        tech.append("Divulguée publiquement avant le correctif")
+    lines.append(fold(tech))
+    lines.append(hashtags(["microsoft", "zeroday", "critique"]))
     return "\n".join(lines), [[
-        {"text": "Guide MSRC", "url": v.url},
-        {"text": "NVD", "url": f"https://nvd.nist.gov/vuln/detail/{v.cve}"},
+        {"text": "📄 Guide Microsoft", "url": v.url},
+        {"text": "🔍 Détails", "url": f"https://nvd.nist.gov/vuln/detail/{v.cve}"},
     ]]
 
 
@@ -272,40 +288,135 @@ def format_patch_tuesday(doc_id: str, vulns: List, titles: Dict[str, str], oob: 
     expl = [v for v in vulns if v.exploited]
     disc = [v for v in vulns if v.disclosed and not v.exploited]
     remote = [v for v in vulns if is_remote_unauth(v.vector)]
-    head = "🪟 <b>Microsoft — mise à jour hors cycle</b>" if oob else f"🪟 <b>Patch Tuesday Microsoft — {escape(ms_doc_label(doc_id))}</b>"
-    lines = [head, ""]
-    lines.append(
-        f"<b>{len(vulns)} CVE</b> · 🔥 {len(expl)} exploitée(s) · 🔴 {len(crit)} critique(s)"
-        f" · 📣 {len(disc)} divulguée(s) · ⚠️ {len(remote)} à distance sans auth."
-    )
+    title = "Microsoft — mise à jour hors cycle" if oob else f"Patch Tuesday Microsoft — {ms_doc_label(doc_id)}"
+    head = [
+        f"🪟 <b>{escape(title)}</b>",
+        f"<b>{len(vulns)}</b> failles · 🚨 <b>{len(expl)}</b> exploitée(s) · 🔴 <b>{len(crit)}</b> critique(s)"
+        f" · 🌐 {len(remote)} à distance sans compte",
+        "",
+    ]
 
     def line(v) -> str:
-        flag = " ⚠️" if is_remote_unauth(v.vector) else ""
-        return (f"• <a href=\"{v.url}\">{escape(v.cve)}</a> — {format_cvss(v.cvss)}{flag} — "
-                f"{escape(truncate(titles.get(v.cve, v.title), 90))}")
+        flag = " 🌐" if is_remote_unauth(v.vector) else ""
+        score = f"{v.cvss:.1f}" if v.cvss is not None else "—"
+        return (f"<b>{score}</b>{flag} <a href=\"{v.url}\">{escape(v.component or v.cve)}</a> — "
+                f"{escape(truncate(titles.get(v.cve, v.title), 70))}")
 
     if expl:
-        lines += ["", "🔥 <b>Exploitées (zero-day)</b>"] + [line(v) for v in expl]
+        head += ["🚨 <b>Zero-day à corriger d'abord</b>"] + [line(v) for v in expl] + [""]
+    by_comp: Dict[str, List] = {}
+    for v in crit:
+        by_comp.setdefault(v.component or "Autre", []).append(v)
+    comps = sorted(by_comp, key=lambda c: (-max((x.cvss or 0) for x in by_comp[c]), -len(by_comp[c])))
+    if comps:
+        head.append("🔴 <b>Critiques, par composant</b>")
+        for comp in comps[:6]:
+            items = by_comp[comp]
+            best = max((x.cvss or 0) for x in items)
+            head.append(f"• {escape(comp)} ({len(items)}) — jusqu'à <b>{best:.1f}</b>")
+    folded = [f"• {escape(c)} ({len(by_comp[c])})" for c in comps[6:]]
     if disc:
-        lines += ["", "📣 <b>Divulguées publiquement</b>"] + [line(v) for v in disc[:10]]
-    if crit:
-        lines += ["", "🔴 <b>Critiques, par composant</b>"]
-        by_comp: Dict[str, List] = {}
-        for v in crit:
-            by_comp.setdefault(v.component or "Autre", []).append(v)
-        for comp in sorted(by_comp, key=lambda c: -max((x.cvss or 0) for x in by_comp[c]))[:15]:
-            items = sorted(by_comp[comp], key=lambda x: x.cvss or 0, reverse=True)
-            ids = ", ".join(f"<a href=\"{x.url}\">{escape(x.cve)}</a>" for x in items[:4])
-            more = f" +{len(items) - 4}" if len(items) > 4 else ""
-            lines.append(f"• <b>{escape(comp)}</b> ({len(items)}) — CVSS max {format_cvss(items[0].cvss)} — {ids}{more}")
-        if len(by_comp) > 15:
-            lines.append(f"… et {len(by_comp) - 15} autres composants")
+        folded += ["", "📣 Divulguées publiquement"] + [line(v) for v in disc[:10]]
     top = sorted([v for v in vulns if v not in crit and v not in expl and (v.cvss or 0) >= 8.8],
                  key=lambda x: x.cvss or 0, reverse=True)
     if top:
-        lines += ["", f"🟠 <b>Importantes à CVSS ≥ 8.8 ({len(top)})</b>"] + [line(v) for v in top[:10]]
-        if len(top) > 10:
-            lines.append(f"… et {len(top) - 10} autres")
-    lines += ["", "⚠️ = exploitable à distance sans authentification",
-              "Guide complet : https://msrc.microsoft.com/update-guide"]
-    return "\n".join(lines)
+        folded += ["", f"🟠 Importantes notées 8.8 ou plus ({len(top)})"] + [line(v) for v in top]
+    tail = ["<b>À faire :</b> déployer les mises à jour du mois, zero-day et serveurs exposés d'abord",
+            hashtags(["microsoft", "patch_tuesday"])]
+    return fit(head, folded, tail)
+
+
+# ---------------------------------------------------------------- divers
+def format_certfr_alert(item: Dict) -> Tuple[str, Keyboard]:
+    lines = ["🇫🇷 🔴 <b>Alerte CERT-FR</b>", f"<b>{escape(item['title'])}</b>"]
+    tech = [escape(truncate(item.get("summary", ""), 600))] if item.get("summary") else []
+    if item.get("cves"):
+        tech += ["", " · ".join(f"<code>{escape(c)}</code>" for c in item["cves"][:10])]
+    lines.append(fold(tech))
+    lines.append(hashtags(["certfr", "critique"]))
+    return "\n".join(l for l in lines if l), [[{"text": "📄 Lire l'alerte", "url": item["link"]}]]
+
+
+def format_source_error(source: str, error: str, recovered: bool = False) -> str:
+    if recovered:
+        return f"✅ La source <b>{escape(source)}</b> répond de nouveau."
+    return (f"⚠️ La source <b>{escape(source)}</b> ne répond pas. Je réessaie à chaque passage.\n"
+            f"<code>{escape(truncate(error, 250))}</code>")
+
+
+# ---------------------------------------------------------------- digest
+def top_line(i: int, item: Dict) -> str:
+    emoji = {3: "🔴", 2: "🟠"}.get(item.get("level", 2), "🟡")
+    url = item.get("link") or f"https://nvd.nist.gov/vuln/detail/{item['id']}"
+    label = item.get("label") or " / ".join(item.get("products") or []) or item["id"]
+    impact = item.get("impact") or classify(item.get("desc", ""))[2]
+    title = f"{label} — {impact}"
+    extra = []
+    if item.get("kev"):
+        extra.append("🚨 exploitée")
+    elif item.get("remote"):
+        extra.append("🌐 à distance")
+    if item.get("fix"):
+        extra.append(truncate(item["fix"], 60))
+    return f"{i}. {emoji} <a href=\"{attr(url)}\">{escape(title)}</a>" + (f" · {escape(' · '.join(extra))}" if extra else "")
+
+
+def format_digest(
+    pending: List[Dict],
+    counts: Dict[int, int],
+    escalations: int = 0,
+    top: Sequence[Dict] = (),
+    handled: int = 0,
+    health: str = "",
+    today: Optional[datetime] = None,
+) -> str:
+    today = today or datetime.now()
+    cves = [p for p in pending if p.get("type") == "cve"]
+    avis = [p for p in pending if p.get("type") == "certfr"]
+    vendors = [p for p in pending if p.get("type") == "vendor"]
+    head = [f"📰 <b>Ta veille du {day_title(today)}</b>"]
+    stats = [f"🔴 <b>{counts.get(3, 0)}</b> critique(s)", f"🟠 <b>{counts.get(2, 0)}</b> haute(s)",
+             f"🟡 <b>{len(cves) + len(vendors)}</b> moyenne(s)"]
+    if escalations:
+        stats.append(f"⬆️ {escalations} escalade(s)")
+    head.append(" · ".join(stats) + " <i>(24 h)</i>")
+    if health:
+        head.append(health)
+    if top:
+        head += ["", "🎯 <b>À traiter en priorité</b>"] + [top_line(i + 1, t) for i, t in enumerate(top)]
+    elif not counts.get(3) and not counts.get(2):
+        head += ["", "✅ Aucune alerte importante ces dernières 24 h."]
+
+    folded: List[str] = []
+    if cves:
+        by_prod: Dict[str, List[Dict]] = {}
+        for c in cves:
+            by_prod.setdefault(c.get("label") or (c.get("products") or ["Divers"])[0], []).append(c)
+        folded.append(f"🟡 <b>Moyennes, par produit ({len(cves)})</b>")
+        for prod in sorted(by_prod, key=lambda p: -len(by_prod[p])):
+            items = sorted(by_prod[prod], key=lambda x: x.get("cvss") or 0, reverse=True)
+            folded.append(f"<b>{escape(prod)}</b> ({len(items)})")
+            shown = 6 if len(items) <= 20 else 3
+            for c in items[:shown]:
+                score = f"{c['cvss']:.1f}" if c.get("cvss") is not None else "—"
+                desc = clean_desc(c.get("desc", ""))
+                what = c.get("impact") or classify(desc)[2]
+                folded.append(
+                    f"  {score} <a href=\"https://nvd.nist.gov/vuln/detail/{attr(c['id'])}\">{escape(what)}</a>"
+                    f" — {escape(truncate(desc, 70))}"
+                )
+            if len(items) > shown:
+                folded.append(f"  … et {len(items) - shown} autres")
+    if vendors:
+        folded += ["", f"📢 <b>Avis éditeurs moyens ({len(vendors)})</b>"]
+        for a in vendors:
+            sev = f" — {escape(a['severity'])}" if a.get("severity") else ""
+            folded.append(f"• {escape(a['vendor'])} : <a href=\"{attr(a['link'])}\">{escape(truncate(a['title'], 90))}</a>{sev}")
+    if avis:
+        folded += ["", f"🇫🇷 <b>CERT-FR concernant ta watchlist ({len(avis)})</b>"]
+        folded += [f"• <a href=\"{attr(a['link'])}\">{escape(truncate(a['title'], 100))}</a>" for a in avis]
+    tail = []
+    if folded:
+        head += ["", "Le reste, replié ci-dessous 👇"]
+    tail.append(hashtags(["digest"]))
+    return fit(head, folded, tail, more="… et {n} lignes de plus (/search pour chercher)")

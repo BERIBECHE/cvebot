@@ -91,12 +91,15 @@ def test_format_cve_escapes_html(make_item):
     c = parse_cve(make_item(desc="XSS via <script>alert(1)</script> & co"))
     c.epss, c.epss_percentile = 0.42, 0.97
     c.kev = {"dueDate": "2026-12-28", "knownRansomwareCampaignUse": "Known", "requiredAction": "Patch"}
-    text, kb = format_cve(c, Level.CRITICAL, ["Fortinet"])
+    from cvebot.insights import build
+    text, kb = format_cve(c, Level.CRITICAL, build(c, []))
     assert "&lt;script&gt;" in text and "<script>" not in text
-    assert "CISA KEV" in text and "ransomware" in text and "42.00 %" in text
-    assert "⚠️" in text  # AV:N/PR:N
+    assert "exploitée activement" in text and "ransomwares" in text and "42.00 %" in text
+    assert "🌐 à distance · sans compte · sans clic" in text  # AV:N/PR:N/UI:N en mots
+    assert text.splitlines()[0].startswith("🔴 <b>FortiOS — ")
+    assert "<blockquote expandable>" in text and "#fortios" in text and "#critique" in text
     labels = [b["text"] for row in kb for b in row]
-    assert "📄 Avis éditeur" in labels and "💥 Exploit/PoC" in labels
+    assert "📄 Avis éditeur" in labels and "💥 Exploit" in labels and "🔍 Détails" in labels
 
 
 def test_describe_vector():
@@ -114,13 +117,14 @@ def test_split_message():
 
 
 def test_digest_empty_and_full():
-    assert "Rien d'autre" in format_digest([], {})
+    assert "Aucune alerte importante" in format_digest([], {})
     d = format_digest(
         [{"type": "cve", "id": "CVE-2026-1", "cvss": 5.0, "products": ["Zabbix"], "desc": "x"},
          {"type": "certfr", "title": "Avis <Cisco>", "link": "https://cert.ssi.gouv.fr/a"}],
         {3: 1, 2: 4},
     )
-    assert "CVE-2026-1" in d and "&lt;Cisco&gt;" in d and "🔴 1" in d
+    assert "CVE-2026-1" in d and "&lt;Cisco&gt;" in d and "🔴 <b>1</b>" in d
+    assert d.count("<blockquote expandable>") == 1 and d.count("</blockquote>") == 1
 
 
 # ---------- state ----------

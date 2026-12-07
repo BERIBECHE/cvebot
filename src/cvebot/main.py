@@ -27,9 +27,12 @@ from .formatter import (
     format_ms_zero_day,
     format_patch_tuesday,
     format_source_error,
+    ms_doc_label,
     severity_fr,
     truncate,
 )
+from .insights import build as build_insight
+from .insights import classify
 from .matcher import Product, Watchlist
 from .models import CVE, Level
 from .scorer import effective, score, thresholds
@@ -50,7 +53,8 @@ DEFAULT_STATE = os.path.join(ROOT, "state", "state.json")
 OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards du cron GitHub)
 FIRST_RUN_WINDOW = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
-PATCH_TUESDAY_MIN = 10                 # au-delà : un message de synthèse plutôt que des alertes une à une
+PATCH_TUESDAY_MIN = 10
+GAP_ALERT = timedelta(minutes=60)      # au-delà, on signale que GitHub a sauté des passages                 # au-delà : un message de synthèse plutôt que des alertes une à une
 
 
 def load_dotenv(path: str) -> None:
@@ -191,21 +195,32 @@ class Bot:
             del errors[key]
             self.tg.send("✅ Quota DeepL renouvelé : retour des traductions en français.", silent=True)
 
-    def alert(self, cve: CVE, level: Level, products: List[Product], escalated: bool, now) -> None:
+    def note_insight(self, cve_id: str, ins) -> None:
+        """Mémorise le résumé lisible (pour le « Top à traiter » du digest)."""
+        entry = self.state["seen"].get(cve_id)
+        if entry is not None:
+            entry.update({"label": ins.label, "impact": ins.impact, "fix": ins.action if (ins.fixed_versions or ins.exploited) else "",
+                          "remote": ins.remote_unauth, "kev": entry.get("kev") or ins.exploited})
+
+    def alert(self, cve: CVE, level: Level, products: List[Product], escalated: bool, now, label: Optional[str] = None) -> None:
         if cve.description_fr is None:
             self.translate_cves([cve], 500)
-        text, kb = format_cve(cve, level, [p.name for p in products], escalated)
+        ins = build_insight(cve, products, label=label)
+        self.note_insight(cve.id, ins)
+        text, kb = format_cve(cve, level, ins, escalated)
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
         self.state.record_alert(cve.id, level, now)
 
     # ---------- avis éditeurs ----------
-    def mark_seen(self, cve_id: str, level: Level, desc: str, product: str, now, cvss: Optional[float] = None) -> None:
+    def mark_seen(self, cve_id: str, level: Level, desc: str, product: str, now, cvss: Optional[float] = None,
+                  label: Optional[str] = None) -> None:
         prev = self.state["seen"].get(cve_id)
         if prev and prev["level"] >= level:
             return
         self.state["seen"][cve_id] = {
             "level": int(level), "cvss": cvss, "epss": None, "kev": bool(prev and prev.get("kev")),
             "products": [product], "desc": truncate(desc, 160), "ts": iso(now),
+            "label": label or product, "impact": classify(desc)[2], "remote": False, "fix": "",
         }
 
     def process_vendors(self, now, stats: Dict[str, int]) -> None:
@@ -238,7 +253,7 @@ class Bot:
             return
         level = self.advisory_level(a)
         for c in a.cves:
-            self.mark_seen(c, level, a.title, a.vendor, now, a.cvss)
+            self.mark_seen(c, level, f"{a.title} {a.summary}", a.vendor, now, a.cvss)
         if level < Level.HIGH:
             title = self.fr(a.title)
             sev = severity_fr(a.rating) if a.rating else (f"CVSS {a.cvss:.1f}" if a.cvss is not None else "")
@@ -298,10 +313,11 @@ class Bot:
         titles = dict(zip(shown, self.fr_many([v.title for v in shown.values()])))
 
         for v in zero_days:
-            text, kb = format_ms_zero_day(v, titles.get(v.cve, v.title), escalated=v in flipped)
+            text, kb = format_ms_zero_day(v, titles.get(v.cve, v.title), escalated=v in flipped, month=ms_doc_label(did))
             self.tg.send(text, kb)
             self.state.record_alert(v.cve, Level.CRITICAL, now)
-            self.mark_seen(v.cve, Level.CRITICAL, v.title, "Microsoft", now, v.cvss)
+            self.mark_seen(v.cve, Level.CRITICAL, v.title, "Microsoft", now, v.cvss, label=v.component or "Microsoft")
+            self.state["seen"][v.cve]["kev"] = True  # exploitée selon Microsoft
             stats["alerts"] += 1
 
         if summary:
@@ -311,15 +327,15 @@ class Bot:
                 if v.exploited:
                     continue
                 # Couvertes par la synthèse : la NVD ne doit pas les renvoyer une à une
-                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss)
+                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss, label=v.component or "Microsoft")
                 if v.severity.lower() == "critical":
                     self.state.record_alert(v.cve, Level.HIGH, now)
         else:
             for v in crit:
                 c = self.ms_cve(v)
                 c.description_fr = titles.get(v.cve, v.title)
-                self.alert(c, Level.HIGH, [], False, now)
-                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss)
+                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss, label=v.component or "Microsoft")
+                self.alert(c, Level.HIGH, [], False, now, label=v.component or "Microsoft")
                 stats["alerts"] += 1
 
     # ---------- modes ----------
@@ -329,10 +345,26 @@ class Bot:
         self.guard("Telegram (commandes)", process_updates, self)
         self.state.save()
 
+    def check_gap(self, now, since: Optional[timedelta]) -> None:
+        """Signale un trou de collecte (passages GitHub sautés). Rien n'est perdu : la NVD reprend au dernier passage."""
+        last = self.state["last_run"]
+        if not last or since:
+            return
+        gap = now - parse_iso(last)
+        if gap > GAP_ALERT:
+            h, m = divmod(int(gap.total_seconds() // 60), 60)
+            duree = f"{h} h {m:02d}" if h else f"{m} min"
+            self.tg.send(
+                f"⏱ Le bot n'a pas tourné pendant <b>{duree}</b> (passages GitHub retardés).\n"
+                "Rien n'est perdu : la collecte reprend depuis le dernier passage.",
+                silent=True,
+            )
+
     def run(self, since: Optional[timedelta] = None) -> Dict[str, int]:
         now = now_utc()
         self.handle_commands()
         self.check_translation()
+        self.check_gap(now, since)
         stats = {"nvd": 0, "matched": 0, "alerts": 0}
 
         # 1. CISA KEV : détection des nouvelles entrées (exploitation active)
@@ -403,12 +435,15 @@ class Bot:
             escalated = prev is not None
             self.remember(c, level, products, now)
             if level == Level.MEDIUM:
+                ins = build_insight(c, products)
                 self.queue_digest(
                     {
                         "type": "cve",
                         "id": c.id,
                         "cvss": c.cvss,
                         "products": [p.name for p in products],
+                        "label": ins.label,
+                        "impact": ins.impact,
                         "desc": truncate(c.description, 160),
                     }
                 )
@@ -433,9 +468,13 @@ class Bot:
             singles = [i for i in items if i[3]]  # les escalades restent individuelles
             rest = [i for i in items if not i[3]]
             if len(rest) > int(self.th["group_after"]):
-                self.tg.send(format_group(key, [(i[0], i[1]) for i in rest]), silent=True)
-                for c, level, _, _ in rest:
+                pairs = []
+                for c, level, prods, _ in rest:
+                    ins = build_insight(c, prods)
+                    self.note_insight(c.id, ins)
+                    pairs.append((c, ins))
                     self.state.record_alert(c.id, level, now)
+                self.tg.send(format_group(key, pairs), silent=True)
                 stats["alerts"] += len(rest)
             else:
                 singles += rest
@@ -510,6 +549,30 @@ class Bot:
             count += 1
         return count
 
+    def top_items(self, since, n: int = 3) -> List[Dict]:
+        """Les alertes des dernières 24 h à traiter en premier : exploitées, critiques, exposées, CVSS."""
+        ids = list(dict.fromkeys(h["id"] for h in self.state["history"] if parse_iso(h["ts"]) > since and h["level"] >= 2))
+        items = []
+        for cid in ids:
+            v = self.state["seen"].get(cid)
+            if not v or self.state.is_muted(cid):
+                continue
+            items.append({"id": cid, **v})
+        items.sort(key=lambda v: (bool(v.get("kev")), v.get("level", 0), bool(v.get("remote")), v.get("cvss") or 0), reverse=True)
+        return items[:n]
+
+    def health_line(self) -> str:
+        errors = [k for k in self.state["source_errors"] if not k.startswith("DeepL (quota)")]
+        last = self.state["last_run"]
+        age = ""
+        if last:
+            mins = int((now_utc() - parse_iso(last)).total_seconds() // 60)
+            age = ("bot actif" if mins < 2 else f"dernier passage il y a {mins} min") if mins < 120 \
+                else f"⚠️ dernier passage il y a {mins // 60} h"
+        if errors:
+            return f"⚠️ Sources en panne : {', '.join(errors)}" + (f" · {age}" if age else "")
+        return "✅ Toutes les sources répondent" + (f" · {age}" if age else "")
+
     def send_digest(self) -> None:
         escalations = self.check_escalations()
         since = now_utc() - timedelta(hours=24)
@@ -521,7 +584,10 @@ class Bot:
         cve_items = [p for p in pending if p.get("type") == "cve"]
         for p, t in zip(cve_items, self.fr_many([p.get("desc", "") for p in cve_items])):
             p["desc"] = t
-        self.tg.send(format_digest(pending, counts, escalations), silent=True)
+        self.tg.send(
+            format_digest(pending, counts, escalations, top=self.top_items(since), health=self.health_line()),
+            silent=True,
+        )
         self.state["pending_digest"] = []
 
     def resend(self, cve_id: Optional[str] = None) -> str:
@@ -540,8 +606,8 @@ class Bot:
         products = [p for p in self.watchlist.products if p.name in prev.get("products", [])] or self.watchlist.match(cve)
         level = Level(prev["level"]) if prev.get("level") else (self.level_for(cve, products) or Level.MEDIUM)
         self.translate_cves([cve], 500)
-        text, kb = format_cve(cve, level, [p.name for p in products])
-        self.tg.send("🔁 <b>Renvoi</b>\n" + text, kb, silent=True)
+        text, kb = format_cve(cve, level, build_insight(cve, products), prefix="🔁 <i>Renvoi</i>")
+        self.tg.send(text, kb, silent=True)
         return ""
 
     def digest(self) -> None:
@@ -572,6 +638,26 @@ def main(argv: Optional[List[str]] = None) -> None:
     load_dotenv(os.path.join(ROOT, ".env"))
 
     bot = Bot(args.config, args.state, dry_run=args.dry_run)
+    try:
+        dispatch(bot, args)
+    except Exception:
+        ping_health(fail=True)
+        raise
+    ping_health()
+
+
+def ping_health(fail: bool = False) -> None:
+    """Surveillance externe (healthchecks.io) : sans ping pendant N minutes, le service te prévient."""
+    url = os.getenv("HEALTHCHECK_URL", "").strip()
+    if not url:
+        return
+    try:
+        requests.get(url.rstrip("/") + ("/fail" if fail else ""), timeout=10)
+    except requests.RequestException as exc:
+        log.warning("ping de surveillance impossible : %s", exc)
+
+
+def dispatch(bot: "Bot", args) -> None:
     if args.mode == "set-commands":
         bot.tg.set_commands(COMMANDS)
         print("Commandes enregistrées auprès de Telegram.")
@@ -587,6 +673,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         since = parse_duration(args.since) if args.since else None
         while True:
             bot.run(since)
+            if args.loop:
+                ping_health()
             if not args.loop:
                 break
             since = None

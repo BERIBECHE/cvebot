@@ -50,7 +50,7 @@ products:
   - name: glibc / sudo / systemd
     category: OS
     cpe: ["gnu:glibc", "sudo_project:sudo", "todd_miller:sudo", "systemd_project:systemd"]
-    keywords: ["glibc", "sudo", "systemd"]
+    keywords: ["glibc", "GNU C Library", "systemd", "sudo-rs", "Sudo before"]  # « sudo » seul attrape trop d'autres produits
 
   # ---------- Réseau & sécurité périmétrique ----------
   - name: Fortinet

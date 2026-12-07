@@ -43,6 +43,14 @@ class Product:
     def match_text(self, text: str) -> bool:
         return any(p.search(text) for p in self._patterns)
 
+    def matched_keyword(self, text: str) -> Optional[str]:
+        """Le mot-clé tel qu'écrit dans le texte (ex. « TeamViewer »), pour un libellé précis."""
+        for p in self._patterns:
+            m = p.search(text or "")
+            if m:
+                return m.group(0)
+        return None
+
     def to_dict(self) -> Dict:
         return {"name": self.name, "category": self.category, "cpe": self.cpe, "keywords": self.keywords}
 

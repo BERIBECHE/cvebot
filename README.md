@@ -3,7 +3,7 @@
 Bot qui surveille les nouvelles vulnérabilités (NVD, CISA KEV, EPSS, CERT-FR, avis Microsoft, Fortinet
 et Cisco) et t'alerte sur Telegram, en français,
 quand elles touchent les OS, équipements et logiciels de la supervision, de la sécurité et de l'admin
-système / réseau. Il tourne gratuitement sur **GitHub Actions** (toutes les 10 min).
+système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt public, toutes les 5 min).
 
 ## Ce que fait le bot
 
@@ -21,11 +21,25 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (toutes les 10
 Les avis éditeurs arrivent souvent avant la NVD ; une CVE déjà signalée par l'éditeur n'est pas renvoyée
 par la NVD (sauf escalade, par exemple une entrée dans CISA KEV).
 
-Chaque alerte indique le CVSS et ce qu'il veut dire (⚠️ = exploitable à distance sans authentification),
-l'EPSS, le statut KEV (avec l'échéance et l'usage par des ransomwares), la CWE, avec des boutons vers NVD,
-l'avis de l'éditeur, le correctif et l'exploit public s'il y en a un.
+Chaque alerte se lit en 5 secondes :
 
-Le bot prévient une seule fois si une source tombe en panne, puis quand elle revient.
+```
+🔴 Microsoft Exchange Server — script intersite (XSS)
+Risque ▰▰▰▰▰ 9.3/10 · 🌐 à distance · sans compte · si l'utilisateur clique
+Exploitée ? 🚨 Oui, exploitée activement (CISA)
+À faire : Appliquer en priorité le correctif ou les mesures de l'éditeur (échéance CISA : …)
+▸ Détails (dépliable) : description, CVE, CWE, vecteur CVSS, EPSS
+#microsoft #exploitee #critique
+```
+
+avec des boutons vers le correctif, l'avis de l'éditeur, l'exploit public, la fiche NVD et le catalogue
+CISA. Les hashtags permettent de retrouver toutes les alertes d'un produit d'un clic.
+
+Le **digest du matin** (lun–ven, 7 h) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
+replie le reste par produit.
+
+Le bot prévient une seule fois si une source tombe en panne, puis quand elle revient, et signale
+s'il n'a pas tourné depuis plus d'une heure.
 
 ### En français
 
@@ -49,7 +63,7 @@ de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tou
    (pour un groupe : ajouter le bot au groupe, l'id commence par `-100`).
 3. **Clé NVD** (gratuite, 10× plus de requêtes autorisées) :
    <https://nvd.nist.gov/developers/request-an-api-key>
-4. **Créer un dépôt GitHub privé** et y pousser ce dossier :
+4. **Créer un dépôt GitHub** (public : minutes Actions illimitées ; aucun secret n'est dans le code) et y pousser ce dossier :
    ```bash
    git init && git add . && git commit -m "cvebot initial"
    git remote add origin git@github.com:<toi>/cvebot.git && git push -u origin main
@@ -62,6 +76,26 @@ de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tou
    ```bash
    PYTHONPATH=src python -m cvebot.main set-commands
    ```
+
+## Fiabilité (recommandé)
+
+Les crons GitHub sont « au mieux » : ils peuvent prendre 20 à 60 min de retard. Deux réglages gratuits :
+
+1. **Déclencheur externe** — sur <https://cron-job.org>, créer une tâche toutes les 5 min :
+   - URL : `https://api.github.com/repos/<compte>/cvebot/dispatches`, méthode **POST** ;
+   - en-têtes : `Authorization: Bearer <PAT>`, `Accept: application/vnd.github+json` ;
+   - corps : `{"event_type":"cve-watch"}`.
+
+   Le PAT est un *fine-grained token* limité à ce dépôt, permission **Contents : Read and write**.
+   Deux passages simultanés sont impossibles (groupe de concurrence), donc cron GitHub et déclencheur
+   externe cohabitent sans risque.
+2. **Supervision du bot** — sur <https://healthchecks.io>, créer un check (période 10 min, grâce 30 min),
+   puis : `gh secret set HEALTHCHECK_URL -R <compte>/cvebot` avec l'URL de ping. Le bot pingue à chaque
+   passage (`/fail` en cas d'erreur) : healthchecks.io te prévient s'il se tait.
+
+L'état (CVE déjà vues, réglages, cache de traduction) vit sur la branche **`state`**, réécrite à chaque
+passage en un seul commit : l'historique de `main` reste propre. Si cette branche ne peut pas être lue,
+le passage ne sauvegarde rien plutôt que d'écraser l'état.
 
 ## Commandes Telegram
 
@@ -128,7 +162,8 @@ src/cvebot/
   formatter.py        messages Telegram (HTML)
   telegram.py         API Bot (anti-flood, découpage)
   commands.py         commandes Telegram
-  state.py            état persistant (commité par le workflow)
+  state.py            état persistant (branche git `state`, voir scripts/state.sh)
+  insights.py         lecture « humaine » : produit, impact, accès, correctif à appliquer
   main.py             orchestration (run / digest / set-commands)
 ```
 

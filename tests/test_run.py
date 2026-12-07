@@ -88,7 +88,7 @@ def test_new_kev_entry_escalates(bot, monkeypatch):
     kev = {"CVE-OLD-KEV": {}, "CVE-2026-2000": {"cveID": "CVE-2026-2000", "dueDate": "2026-12-30"}}
     run_with(bot, [nvd_item("CVE-2026-2000")], monkeypatch, kev=kev)
     texts = [m["text"] for m in bot.tg.messages]
-    assert len(texts) == 1 and "ESCALADE" in texts[0] and "CRITIQUE" in texts[0]
+    assert len(texts) == 1 and "Escalade" in texts[0] and "\n🔴 <b>" in texts[0]
     assert not bot.tg.messages[0]["silent"]
 
 
@@ -106,7 +106,8 @@ def test_grouping_patch_tuesday(bot, monkeypatch):
     ]
     stats = run_with(bot, items, monkeypatch)
     assert stats["alerts"] == 12
-    assert len(bot.tg.messages) == 1 and "12 CVE HAUTES" in bot.tg.messages[0]["text"]
+    assert len(bot.tg.messages) == 1 and "12 failles importantes" in bot.tg.messages[0]["text"]
+    assert len(bot.tg.messages[0]["text"]) < 4096
 
 
 def test_mute_and_commands(bot, monkeypatch):
@@ -135,7 +136,7 @@ def test_source_error_reported_once(bot, monkeypatch):
     assert "CERT-FR" in bot.state["source_errors"]
     monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
     run_with(bot, [], monkeypatch)
-    assert "de nouveau disponible" in bot.tg.messages[0]["text"]
+    assert "répond de nouveau" in bot.tg.messages[0]["text"]
 
 
 def test_digest_escalation_on_epss(bot, monkeypatch):
@@ -144,5 +145,5 @@ def test_digest_escalation_on_epss(bot, monkeypatch):
     bot.tg.messages.clear()
     bot.digest()
     texts = [m["text"] for m in bot.tg.messages]
-    assert any("ESCALADE" in t and "CRITIQUE" in t for t in texts)
-    assert "Digest" in texts[-1]
+    assert any("Escalade" in t and "\n🔴 <b>" in t for t in texts)
+    assert "Ta veille du" in texts[-1] and "À traiter en priorité" in texts[-1]

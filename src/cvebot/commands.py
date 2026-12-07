@@ -8,6 +8,7 @@ from html import escape
 from typing import TYPE_CHECKING, Callable, Dict, List
 
 from .formatter import format_cve, format_cvss, truncate
+from .insights import build as build_insight
 from .matcher import norm, product_from_term
 from .models import Level
 from .state import now_utc, parse_iso
@@ -110,7 +111,7 @@ def cmd_cve(bot: "Bot", arg: str) -> None:
     products = bot.watchlist.match(cve)
     level = bot.level_for(cve, products) or Level.MEDIUM
     bot.translate_cves([cve], 500)
-    text, kb = format_cve(cve, level, [p.name for p in products])
+    text, kb = format_cve(cve, level, build_insight(cve, products))
     if not products:
         text += "\n\n<i>Hors watchlist.</i>"
     bot.tg.send(text, kb)

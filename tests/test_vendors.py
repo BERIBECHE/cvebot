@@ -90,8 +90,8 @@ def test_fortinet_cisco_bootstrap_then_alert(bot, monkeypatch):
     stats = run(bot, monkeypatch)
     texts = [m["text"] for m in bot.tg.messages]
     assert stats["alerts"] == 2
-    assert any("CRITIQUE" in t and "Avis Fortinet" in t for t in texts)
-    assert any("HAUTE" in t and "Avis Cisco" in t for t in texts)
+    assert any(t.startswith("🔴 <b>Fortinet — ") and "#avis_editeur" in t for t in texts)
+    assert any(t.startswith("🟠 <b>Cisco — ") for t in texts)
     assert [p["id"] for p in bot.state["pending_digest"]] == ["Fortinet-3"]  # CVSS 4 -> digest
     assert bot.state["seen"]["CVE-2026-1111"]["level"] == 3  # la NVD ne la renverra pas
 
@@ -118,8 +118,9 @@ def test_microsoft_patch_tuesday_and_zero_day(bot, monkeypatch):
     run(bot, monkeypatch)
     texts = [m["text"] for m in bot.tg.messages]
     assert len(texts) == 2
-    assert "Zero-day Microsoft" in texts[0] and "CVE-2026-9101" in texts[0] and not bot.tg.messages[0]["silent"]
-    assert "Patch Tuesday Microsoft — décembre 2026" in texts[1] and "22 CVE" in texts[1]
+    assert "zero-day" in texts[0] and "CVE-2026-9101" in texts[0] and not bot.tg.messages[0]["silent"]
+    assert "décembre 2026" in texts[0]  # « installer les mises à jour de décembre 2026 »
+    assert "Patch Tuesday Microsoft — décembre 2026" in texts[1] and "<b>22</b> failles" in texts[1]
     assert "CVE-2026-9102" not in texts[1]
     assert "Windows Kernel" in texts[1]  # critiques regroupées par composant
     assert bot.state["seen"]["CVE-2026-9005"]["level"] == 2  # couvertes par la synthèse
@@ -131,7 +132,7 @@ def test_microsoft_patch_tuesday_and_zero_day(bot, monkeypatch):
     vulns[0] = ms_raw("CVE-2026-9000", exploited=True)
     setup_vendors(monkeypatch, ms=(dec, vulns))
     run(bot, monkeypatch)
-    assert len(bot.tg.messages) == 1 and "ESCALADE" in bot.tg.messages[0]["text"]
+    assert len(bot.tg.messages) == 1 and "Escalade" in bot.tg.messages[0]["text"]
 
 
 def test_new_kev_on_already_critical_cve_is_still_reported(bot, monkeypatch):
@@ -141,7 +142,7 @@ def test_new_kev_on_already_critical_cve_is_still_reported(bot, monkeypatch):
     bot.nvd = FakeNVD([item]); bot.run()  # CRITIQUE via CVSS + EPSS
     monkeypatch.setattr(main_mod, "fetch_kev", lambda s: {"CVE-OLD-KEV": {}, "CVE-2026-7000": {"dueDate": "2026-12-30"}})
     bot.tg.messages.clear(); bot.run()
-    assert len(bot.tg.messages) == 1 and "CISA KEV" in bot.tg.messages[0]["text"]
+    assert len(bot.tg.messages) == 1 and "exploitée activement" in bot.tg.messages[0]["text"]
 
 
 # ---------- traduction ----------
@@ -203,4 +204,4 @@ def test_last_resends_translated(bot, monkeypatch):
     bot.run()
     assert len(bot.tg.messages) == 1
     t = bot.tg.messages[0]["text"]
-    assert t.startswith("🔁 <b>Renvoi</b>") and "CVE-2026-8100" in t and "FR: A heap overflow" in t
+    assert t.startswith("🔁 <i>Renvoi</i>") and "CVE-2026-8100" in t and "FR: A heap overflow" in t

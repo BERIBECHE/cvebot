@@ -1,8 +1,10 @@
 """Client minimal de l'API Telegram Bot."""
 from __future__ import annotations
 
+import html
 import json
 import logging
+import re
 import time
 from typing import Dict, List, Optional
 
@@ -57,7 +59,16 @@ class TelegramClient:
                 if keyboard and i == len(chunks) - 1:
                     print("  boutons:", json.dumps([[b["text"] for b in row] for row in keyboard], ensure_ascii=False))
             else:
-                self._call("sendMessage", payload)
+                try:
+                    self._call("sendMessage", payload)
+                except RuntimeError as exc:
+                    if "parse entities" not in str(exc) and "unsupported" not in str(exc).lower():
+                        raise
+                    # Secours : HTML refusé par Telegram -> même message en texte brut, plutôt que rien
+                    log.warning("HTML refusé par Telegram, envoi en texte brut : %s", exc)
+                    payload["text"] = html.unescape(re.sub(r"<[^>]+>", "", chunk))
+                    payload.pop("parse_mode", None)
+                    self._call("sendMessage", payload)
                 time.sleep(1.1)  # limite ~1 msg/s par chat
             self.sent += 1
 

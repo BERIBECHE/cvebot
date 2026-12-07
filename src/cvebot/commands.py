@@ -18,6 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+VENDOR_KEYS = {"microsoft": "Microsoft", "fortinet": "Fortinet", "cisco": "Cisco"}
 DURATION_RE = re.compile(r"^(\d+)\s*([hdjw])$", re.IGNORECASE)
 
 COMMANDS = [
@@ -27,7 +28,7 @@ COMMANDS = [
     {"command": "cve", "description": "Fiche d'une CVE : /cve CVE-2024-3400"},
     {"command": "search", "description": "CVE des 7 derniers jours : /search fortios"},
     {"command": "digest", "description": "Envoyer le digest maintenant"},
-    {"command": "mute", "description": "Mettre en sourdine : /mute cisco 7d"},
+    {"command": "mute", "description": "Sourdine produit, éditeur ou CVE : /mute microsoft 2d"},
     {"command": "unmute", "description": "Retirer une sourdine"},
     {"command": "threshold", "description": "Seuil CVSS d'alerte : /threshold 8"},
     {"command": "status", "description": "État du bot et des sources"},
@@ -107,6 +108,7 @@ def cmd_cve(bot: "Bot", arg: str) -> None:
     bot.enrich([cve])
     products = bot.watchlist.match(cve)
     level = bot.level_for(cve, products) or Level.MEDIUM
+    bot.translate_cves([cve], 500)
     text, kb = format_cve(cve, level, [p.name for p in products])
     if not products:
         text += "\n\n<i>Hors watchlist.</i>"
@@ -121,9 +123,11 @@ def cmd_search(bot: "Bot", arg: str) -> str:
         return f"Aucune CVE publiée ces 7 derniers jours pour « {escape(arg)} »."
     cves.sort(key=lambda c: c.cvss or 0, reverse=True)
     lines = [f"🔎 <b>{len(cves)} CVE (7 j) pour « {escape(arg)} »</b>", ""]
+    bot.translate_cves(cves[:15], 110)
     for c in cves[:15]:
         lines.append(
-            f"• <a href=\"{c.nvd_url}\">{escape(c.id)}</a> — {format_cvss(c.cvss)} — {escape(truncate(c.description, 90))}"
+            f"• <a href=\"{c.nvd_url}\">{escape(c.id)}</a> — {format_cvss(c.cvss)} — "
+            f"{escape(truncate(c.description_fr or c.description, 100))}"
         )
     if len(cves) > 15:
         lines.append(f"… et {len(cves) - 15} autres")
@@ -147,17 +151,25 @@ def cmd_mute(bot: "Bot", arg: str) -> str:
     except ValueError as exc:
         return str(exc)
     p = bot.watchlist.find(target)
-    key = p.name if p else target.upper() if CVE_ID_RE.match(target) else None
+    if CVE_ID_RE.match(target):
+        key = target.upper()
+    elif target.lower() in VENDOR_KEYS:
+        key = VENDOR_KEYS[target.lower()]  # coupe aussi les avis éditeur
+    else:
+        key = p.name if p else None
     if not key:
-        return f"« {escape(target)} » n'est ni un produit de la watchlist ni un ID CVE."
+        return f"« {escape(target)} » n'est ni un produit de la watchlist, ni un éditeur (microsoft, fortinet, cisco), ni un ID CVE."
     bot.state.mute(key, until)
     return f"🔇 « {escape(key)} » en sourdine jusqu'au {until:%d/%m/%Y %H:%M} UTC."
 
 
 def cmd_unmute(bot: "Bot", arg: str) -> str:
-    p = bot.watchlist.find(arg)
-    key = p.name if p else arg.strip().upper()
-    return f"🔔 « {escape(key)} » réactivé." if bot.state.unmute(key) else f"« {escape(arg)} » n'était pas en sourdine."
+    t = arg.strip()
+    p = bot.watchlist.find(t)
+    for key in (VENDOR_KEYS.get(t.lower()), p.name if p else None, t.upper(), t):
+        if key and bot.state.unmute(key):
+            return f"🔔 « {escape(key)} » réactivé."
+    return f"« {escape(t)} » n'était pas en sourdine."
 
 
 def cmd_threshold(bot: "Bot", arg: str) -> str:
@@ -195,6 +207,15 @@ def cmd_status(bot: "Bot", arg: str) -> str:
     lines.append(f"En attente du digest : {len(st['pending_digest'])}")
     lines.append(f"Watchlist : {len(bot.watchlist.products)} produits · sourdines : {len(st['mutes'])}")
     lines.append(f"KEV connues : {len(st['kev_known'])}")
+    vs = st["vendor_state"]
+    lines.append(
+        f"Avis éditeurs suivis : Microsoft ({', '.join(sorted(vs['msrc_docs'])) or 'en attente'}), "
+        f"Fortinet ({len(vs['fortinet_seen'])}), Cisco ({len(vs['cisco_seen'])})"
+    )
+    if bot.translator.enabled:
+        lines.append(f"🇫🇷 Traduction DeepL active ({len(st['translations'])} textes en cache)")
+    else:
+        lines.append("Traduction : désactivée (secret DEEPL_API_KEY absent ou quota atteint)")
     if st["source_errors"]:
         lines.append("⚠️ Sources en erreur : " + ", ".join(st["source_errors"]))
     else:

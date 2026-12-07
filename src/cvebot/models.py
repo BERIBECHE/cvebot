@@ -36,6 +36,7 @@ class CVE:
     epss: Optional[float] = None
     epss_percentile: Optional[float] = None
     kev: Optional[Dict] = None  # entrée du catalogue CISA KEV
+    description_fr: Optional[str] = None  # traduction DeepL (si activée)
 
     @property
     def rejected(self) -> bool:

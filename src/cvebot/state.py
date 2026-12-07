@@ -38,6 +38,8 @@ DEFAULTS: Dict[str, Any] = {
     "source_errors": {},
     "last_run": None,
     "last_run_stats": {},
+    "translations": {},     # cache DeepL : sha1(texte) -> traduction
+    "vendor_state": {"msrc_docs": {}, "msrc_seen": {}, "fortinet_seen": [], "cisco_seen": []},
 }
 
 

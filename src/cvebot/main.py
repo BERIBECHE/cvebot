@@ -18,7 +18,18 @@ import requests
 import yaml
 
 from .commands import COMMANDS, parse_duration, process_updates
-from .formatter import format_certfr_alert, format_cve, format_digest, format_group, format_source_error, truncate
+from .formatter import (
+    format_advisory,
+    format_certfr_alert,
+    format_cve,
+    format_digest,
+    format_group,
+    format_ms_zero_day,
+    format_patch_tuesday,
+    format_source_error,
+    severity_fr,
+    truncate,
+)
 from .matcher import Product, Watchlist
 from .models import CVE, Level
 from .scorer import effective, score, thresholds
@@ -27,7 +38,9 @@ from .sources.epss import fetch_epss
 from .sources.kev import fetch_kev
 from .sources.nvd import NVDClient
 from .state import State, iso, now_utc, parse_iso
+from .sources.vendors import Advisory, MsVuln, fetch_cisco, fetch_fortinet, fetch_msrc_doc, msrc_latest_docs
 from .telegram import TelegramClient
+from .translate import Translator
 
 log = logging.getLogger("cvebot")
 
@@ -37,6 +50,7 @@ DEFAULT_STATE = os.path.join(ROOT, "state", "state.json")
 OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards du cron GitHub)
 FIRST_RUN_WINDOW = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
+PATCH_TUESDAY_MIN = 10                 # au-delà : un message de synthèse plutôt que des alertes une à une
 
 
 def load_dotenv(path: str) -> None:
@@ -66,6 +80,7 @@ class Bot:
             sys.exit("TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID sont requis (ou utiliser --dry-run).")
         self.tg = TelegramClient(token or "dry", chat or "0", dry_run=dry_run)
         self._kev: Optional[Dict[str, Dict]] = None
+        self.translator = Translator(os.getenv("DEEPL_API_KEY"), self.state["translations"], self.session)
         self.reload_watchlist()
         self.reload_thresholds()
 
@@ -145,10 +160,167 @@ class Bot:
         if not any((p.get("id") or p.get("link")) == key for p in self.state["pending_digest"]):
             self.state["pending_digest"].append(item)
 
+    # ---------- traduction ----------
+    def fr_many(self, texts: List[str]) -> List[str]:
+        if not self.translator.enabled or not texts:
+            return texts
+        out = self.guard("DeepL", self.translator.translate_many, texts)
+        return out if out is not None else texts
+
+    def fr(self, text: str) -> str:
+        return self.fr_many([text])[0] if text else text
+
+    def translate_cves(self, cves: List[CVE], length: int) -> None:
+        srcs = [truncate(c.description or (c.kev or {}).get("shortDescription", ""), length) for c in cves]
+        for c, t in zip(cves, self.fr_many(srcs)):
+            c.description_fr = t
+        actions = [c.kev for c in cves if c.kev and c.kev.get("requiredAction") and not c.kev.get("requiredAction_fr")]
+        for k, t in zip(actions, self.fr_many([truncate(k["requiredAction"], 200) for k in actions])):
+            k["requiredAction_fr"] = t
+
+    def check_translation(self) -> None:
+        """Quota DeepL : prévient une fois quand on repasse en anglais, et quand ça revient."""
+        if not self.translator.enabled:
+            return
+        key, errors = "DeepL (quota)", self.state["source_errors"]
+        msg = self.guard("DeepL", self.translator.check_quota)
+        if msg and key not in errors:
+            errors[key] = iso(now_utc())
+            self.tg.send(f"⚠️ {msg}", silent=True)
+        elif msg is None and self.translator.enabled and key in errors:
+            del errors[key]
+            self.tg.send("✅ Quota DeepL renouvelé : retour des traductions en français.", silent=True)
+
     def alert(self, cve: CVE, level: Level, products: List[Product], escalated: bool, now) -> None:
+        if cve.description_fr is None:
+            self.translate_cves([cve], 500)
         text, kb = format_cve(cve, level, [p.name for p in products], escalated)
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
         self.state.record_alert(cve.id, level, now)
+
+    # ---------- avis éditeurs ----------
+    def mark_seen(self, cve_id: str, level: Level, desc: str, product: str, now, cvss: Optional[float] = None) -> None:
+        prev = self.state["seen"].get(cve_id)
+        if prev and prev["level"] >= level:
+            return
+        self.state["seen"][cve_id] = {
+            "level": int(level), "cvss": cvss, "epss": None, "kev": bool(prev and prev.get("kev")),
+            "products": [product], "desc": truncate(desc, 160), "ts": iso(now),
+        }
+
+    def process_vendors(self, now, stats: Dict[str, int]) -> None:
+        vs = self.state["vendor_state"]
+        self.process_microsoft(vs, now, stats)
+        for vendor, fetch in (("Fortinet", fetch_fortinet), ("Cisco", fetch_cisco)):
+            advs = self.guard(f"{vendor} PSIRT", fetch, self.session)
+            if advs is None:
+                continue
+            key = f"{vendor.lower()}_seen"
+            seen = set(vs[key])
+            new = [a for a in advs if a.id and a.id not in seen]
+            vs[key] = (vs[key] + [a.id for a in new])[-500:]
+            if not seen or self.state.is_muted(vendor):  # premier passage : on initialise sans alerter
+                continue
+            for a in reversed(new):  # du plus ancien au plus récent
+                self.alert_advisory(a, now, stats)
+
+    def advisory_level(self, a: Advisory) -> Level:
+        if a.vendor == "Cisco":
+            return {"critical": Level.CRITICAL, "high": Level.HIGH}.get(a.rating.lower(), Level.MEDIUM)
+        if a.cvss is not None and a.cvss >= self.th["critical_cvss"]:
+            return Level.CRITICAL
+        if a.cvss is not None and a.cvss >= self.th["min_cvss_alert"]:
+            return Level.HIGH
+        return Level.MEDIUM
+
+    def alert_advisory(self, a: Advisory, now, stats: Dict[str, int]) -> None:
+        if a.cves and all(self.state.is_muted(c) for c in a.cves):
+            return
+        level = self.advisory_level(a)
+        for c in a.cves:
+            self.mark_seen(c, level, a.title, a.vendor, now, a.cvss)
+        if level < Level.HIGH:
+            title = self.fr(a.title)
+            sev = severity_fr(a.rating) if a.rating else (f"CVSS {a.cvss:.1f}" if a.cvss is not None else "")
+            self.queue_digest({"type": "vendor", "id": a.id, "vendor": a.vendor, "title": title, "link": a.link, "severity": sev})
+            return
+        title, summary = self.fr_many([a.title, truncate(a.summary, 600)])
+        text, kb = format_advisory(a, level, title, summary)
+        self.tg.send(text, kb, silent=level < Level.CRITICAL)
+        self.state.record_alert(a.cves[0] if a.cves else a.id, level, now)
+        stats["alerts"] += 1
+
+    def process_microsoft(self, vs: Dict, now, stats: Dict[str, int]) -> None:
+        docs = self.guard("Microsoft MSRC", msrc_latest_docs, self.session)
+        if docs is None:
+            return
+        bootstrap = not vs["msrc_docs"]
+        for d in sorted(docs, key=lambda x: x.get("InitialReleaseDate", "")):
+            did, current = d["ID"], d.get("CurrentReleaseDate", "")
+            if vs["msrc_docs"].get(did) == current:
+                continue  # document inchangé : on évite de retélécharger ~20 Mo
+            res = self.guard("Microsoft MSRC", fetch_msrc_doc, self.session, d["CvrfUrl"])
+            if res is None:
+                return
+            vulns = res[1]
+            new_doc = did not in vs["msrc_docs"]
+            seen = vs["msrc_seen"].setdefault(did, {})
+            new = [v for v in vulns if v.cve not in seen]
+            flipped = [v for v in vulns if v.cve in seen and v.exploited and not seen[v.cve]]
+            for v in vulns:
+                seen[v.cve] = int(v.exploited)
+            vs["msrc_docs"][did] = current
+            if bootstrap or self.state.is_muted("Microsoft"):
+                continue
+            self.alert_microsoft(did, new, flipped, new_doc, now, stats)
+        keep = {d["ID"] for d in docs}
+        vs["msrc_docs"] = {k: v for k, v in vs["msrc_docs"].items() if k in keep}
+        vs["msrc_seen"] = {k: v for k, v in vs["msrc_seen"].items() if k in keep}
+
+    def ms_cve(self, v: MsVuln) -> CVE:
+        c = CVE(id=v.cve, description=v.title, published=v.released, cvss=v.cvss, cvss_vector=v.vector,
+                cvss_version="3.1" if v.vector else None, cvss_source="Microsoft", cwes=v.cwe,
+                references=[{"url": v.url, "tags": ["Vendor Advisory"]}])
+        c.vendor_note = f"<b>Sévérité Microsoft :</b> {severity_fr(v.severity)}"
+        return c
+
+    def alert_microsoft(self, did: str, new: List[MsVuln], flipped: List[MsVuln], new_doc: bool, now, stats) -> None:
+        # Services cloud corrigés par Microsoft (« Customer Action Required: No ») : rien à faire de ton côté
+        new = [v for v in new if not self.state.is_muted(v.cve) and (v.customer_action or v.exploited)]
+        zero_days = [v for v in new if v.exploited] + [v for v in flipped if not self.state.is_muted(v.cve)]
+        summary = len(new) >= PATCH_TUESDAY_MIN
+        crit = [v for v in new if v.severity.lower() == "critical" and not v.exploited]
+        shown = {v.cve: v for v in zero_days + [v for v in new if v.disclosed] + sorted(
+            [v for v in new if (v.cvss or 0) >= 8.8 and v.severity.lower() != "critical"],
+            key=lambda x: x.cvss or 0, reverse=True)[:10]}
+        if not summary:
+            shown.update({v.cve: v for v in crit})
+        titles = dict(zip(shown, self.fr_many([v.title for v in shown.values()])))
+
+        for v in zero_days:
+            text, kb = format_ms_zero_day(v, titles.get(v.cve, v.title), escalated=v in flipped)
+            self.tg.send(text, kb)
+            self.state.record_alert(v.cve, Level.CRITICAL, now)
+            self.mark_seen(v.cve, Level.CRITICAL, v.title, "Microsoft", now, v.cvss)
+            stats["alerts"] += 1
+
+        if summary:
+            self.tg.send(format_patch_tuesday(did, new, titles, oob=not new_doc), silent=True)
+            stats["alerts"] += 1
+            for v in new:
+                if v.exploited:
+                    continue
+                # Couvertes par la synthèse : la NVD ne doit pas les renvoyer une à une
+                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss)
+                if v.severity.lower() == "critical":
+                    self.state.record_alert(v.cve, Level.HIGH, now)
+        else:
+            for v in crit:
+                c = self.ms_cve(v)
+                c.description_fr = titles.get(v.cve, v.title)
+                self.alert(c, Level.HIGH, [], False, now)
+                self.mark_seen(v.cve, Level.HIGH, v.title, "Microsoft", now, v.cvss)
+                stats["alerts"] += 1
 
     # ---------- modes ----------
     def handle_commands(self) -> None:
@@ -160,6 +332,7 @@ class Bot:
     def run(self, since: Optional[timedelta] = None) -> Dict[str, int]:
         now = now_utc()
         self.handle_commands()
+        self.check_translation()
         stats = {"nvd": 0, "matched": 0, "alerts": 0}
 
         # 1. CISA KEV : détection des nouvelles entrées (exploitation active)
@@ -172,7 +345,10 @@ class Bot:
                 new_kev = set(kev) - known
             self.state["kev_known"] = sorted(kev)
 
-        # 2. NVD : CVE publiées ou modifiées depuis le dernier passage
+        # 2. Avis éditeurs (avant la NVD : ils sont plus rapides et évitent les doublons)
+        self.process_vendors(now, stats)
+
+        # 3. NVD : CVE publiées ou modifiées depuis le dernier passage
         last = self.state["last_nvd_check"]
         if since:
             start = now - since
@@ -202,7 +378,7 @@ class Bot:
         cves = list(by_id.values())
         self.enrich(cves, kev or {})
 
-        # 3. Évaluation
+        # 4. Évaluation
         criticals: List[Tuple[CVE, Level, List[Product], bool]] = []
         highs: List[Tuple[CVE, Level, List[Product], bool]] = []
         for c in cves:
@@ -220,7 +396,9 @@ class Bot:
             if self.is_muted(c, products):
                 continue
             prev = self.state["seen"].get(c.id)
-            if prev and prev["level"] >= level:
+            # Une entrée dans KEV est toujours signalée, même si la CVE était déjà critique
+            newly_exploited = fresh_kev and prev is not None and not prev.get("kev")
+            if prev and prev["level"] >= level and not newly_exploited:
                 continue
             escalated = prev is not None
             self.remember(c, level, products, now)
@@ -239,7 +417,7 @@ class Bot:
             else:
                 highs.append((c, level, products, escalated))
 
-        # 4. Envoi : critiques une par une (sonore), hautes regroupées par produit si nombreuses
+        # 5. Envoi : critiques une par une (sonore), hautes regroupées par produit si nombreuses
         criticals.sort(key=lambda x: (bool(x[0].kev), x[0].cvss or 0), reverse=True)
         for c, level, products, esc in criticals:
             self.alert(c, level, products, esc, now)
@@ -249,7 +427,9 @@ class Bot:
         for item in highs:
             key = item[2][0].name if item[2] else "Hors watchlist (EPSS élevé)"
             groups.setdefault(key, []).append(item)
+        self.translate_cves([c for c, *_ in criticals], 500)
         for key, items in groups.items():
+            self.translate_cves([i[0] for i in items if not i[3] and len(items) > int(self.th["group_after"])], 110)
             singles = [i for i in items if i[3]]  # les escalades restent individuelles
             rest = [i for i in items if not i[3]]
             if len(rest) > int(self.th["group_after"]):
@@ -263,7 +443,7 @@ class Bot:
                 self.alert(c, level, products, esc, now)
                 stats["alerts"] += 1
 
-        # 5. CERT-FR
+        # 6. CERT-FR
         items = self.guard("CERT-FR", fetch_certfr, self.session)
         if items is not None:
             seen_links = set(self.state["certfr_seen"])
@@ -282,7 +462,7 @@ class Bot:
                 elif self.watchlist.match_text(f"{it['title']} {it['summary']}"):
                     self.queue_digest({"type": "certfr", "title": it["title"], "link": it["link"]})
 
-        # 6. Sauvegarde
+        # 7. Sauvegarde
         if nvd_ok:
             self.state["last_nvd_check"] = iso(now)
         self.state["last_run"] = iso(now)
@@ -337,7 +517,11 @@ class Bot:
         for h in self.state["history"]:
             if parse_iso(h["ts"]) > since:
                 counts[h["level"]] = counts.get(h["level"], 0) + 1
-        self.tg.send(format_digest(self.state["pending_digest"], counts, escalations), silent=True)
+        pending = [dict(p) for p in self.state["pending_digest"]]
+        cve_items = [p for p in pending if p.get("type") == "cve"]
+        for p, t in zip(cve_items, self.fr_many([p.get("desc", "") for p in cve_items])):
+            p["desc"] = t
+        self.tg.send(format_digest(pending, counts, escalations), silent=True)
         self.state["pending_digest"] = []
 
     def digest(self) -> None:

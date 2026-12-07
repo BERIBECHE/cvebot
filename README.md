@@ -1,6 +1,7 @@
 # cvebot — veille CVE sur Telegram
 
-Bot qui surveille les nouvelles vulnérabilités (NVD, CISA KEV, EPSS, CERT-FR) et t'alerte sur Telegram
+Bot qui surveille les nouvelles vulnérabilités (NVD, CISA KEV, EPSS, CERT-FR, avis Microsoft, Fortinet
+et Cisco) et t'alerte sur Telegram, en français,
 quand elles touchent les OS, équipements et logiciels de la supervision, de la sécurité et de l'admin
 système / réseau. Il tourne gratuitement sur **GitHub Actions** (toutes les 10 min).
 
@@ -13,12 +14,30 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (toutes les 10
 | 🟡 MOYENNE | watchlist + CVSS 4–6.9, ou CVE pas encore scorée | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |
+| 🪟 Microsoft | **zero-day** (« Exploited: Yes » selon Microsoft) ; **synthèse Patch Tuesday** (chiffres, critiques par composant, CVSS ≥ 8.8) ; les services cloud corrigés par Microsoft sont écartés | 🔴 immédiat / synthèse silencieuse |
+| 🛡 Fortinet PSIRT | avis CVSS ≥ 9 → 🔴, ≥ 7 → 🟠, sinon digest | immédiat / digest |
+| 🌉 Cisco PSIRT | sévérité Cisco Critical → 🔴, High → 🟠, sinon digest | immédiat / digest |
+
+Les avis éditeurs arrivent souvent avant la NVD ; une CVE déjà signalée par l'éditeur n'est pas renvoyée
+par la NVD (sauf escalade, par exemple une entrée dans CISA KEV).
 
 Chaque alerte indique le CVSS et ce qu'il veut dire (⚠️ = exploitable à distance sans authentification),
 l'EPSS, le statut KEV (avec l'échéance et l'usage par des ransomwares), la CWE, avec des boutons vers NVD,
 l'avis de l'éditeur, le correctif et l'exploit public s'il y en a un.
 
 Le bot prévient une seule fois si une source tombe en panne, puis quand elle revient.
+
+### En français
+
+Tout le texte du bot est en français. Les descriptions des CVE et des avis (publiées en anglais) sont
+traduites avec **DeepL** si le secret `DEEPL_API_KEY` est défini :
+
+1. créer un compte **DeepL API Free** (gratuit, 500 000 caractères / mois) : <https://www.deepl.com/pro-api> ;
+2. copier la clé (elle finit par `:fx`) dans le Terminal :
+   `gh secret set DEEPL_API_KEY -R <compte>/cvebot`
+
+Les traductions sont mises en cache (un texte n'est jamais traduit deux fois) et le bot repasse en anglais
+de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tout fonctionne, en anglais.
 
 ## Mise en place (~15 min)
 
@@ -53,7 +72,7 @@ Le bot prévient une seule fois si une source tombe en panne, puis quand elle re
 | `/cve CVE-2024-3400` | fiche complète d'une CVE |
 | `/search <mot>` | CVE publiées ces 7 derniers jours |
 | `/digest` | envoyer le digest maintenant |
-| `/mute <produit\|CVE> [12h\|7d\|2w]` / `/unmute` | mettre en sourdine |
+| `/mute <produit\|éditeur\|CVE> [12h\|7d\|2w]` / `/unmute` | mettre en sourdine (éditeurs : `microsoft`, `fortinet`, `cisco`) |
 | `/threshold <cvss>` / `/threshold reset` | seuil d'alerte immédiate |
 | `/status` | dernière exécution, compteurs, sources en erreur |
 
@@ -101,6 +120,8 @@ src/cvebot/
   sources/kev.py      catalogue CISA KEV
   sources/epss.py     FIRST EPSS
   sources/certfr.py   flux RSS CERT-FR
+  sources/vendors.py  avis Microsoft (API CVRF MSRC), Fortinet et Cisco (RSS PSIRT)
+  translate.py        traduction DeepL (cache, garde-fou de quota)
   matcher.py          watchlist ↔ CPE / mots-clés
   scorer.py           niveau de priorité
   formatter.py        messages Telegram (HTML)
@@ -112,8 +133,8 @@ src/cvebot/
 
 ## Feuille de route
 
-- **v1.1** — avis éditeurs directs (Microsoft MSRC / Patch Tuesday, Fortinet PSIRT, Cisco, Palo Alto,
-  Broadcom), plus rapides que la NVD ; détection de PoC publics (GitHub, Exploit-DB).
+- **v1.1** — ✅ Microsoft, Fortinet, Cisco, ✅ traduction française. Reste : Palo Alto, Broadcom/VMware,
+  Ivanti ; détection de PoC publics (GitHub, Exploit-DB).
 - **v1.2** — inventaire réel : import des versions depuis Zabbix / Centreon / GLPI / CSV pour ne
   signaler que ce qui est réellement installé (plages de versions CPE).
 - **v1.3** — résumé en français et piste de mitigation générés par IA ; boutons

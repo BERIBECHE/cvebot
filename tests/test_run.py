@@ -47,6 +47,10 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "fetch_kev", lambda s: {"CVE-OLD-KEV": {"cveID": "CVE-OLD-KEV"}})
     monkeypatch.setattr(main_mod, "fetch_epss", lambda ids, s: {})
     monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
+    monkeypatch.setattr(main_mod, "msrc_latest_docs", lambda s: [])
+    monkeypatch.setattr(main_mod, "fetch_fortinet", lambda s: [])
+    monkeypatch.setattr(main_mod, "fetch_cisco", lambda s: [])
+    monkeypatch.delenv("DEEPL_API_KEY", raising=False)
     b = main_mod.Bot(CONFIG, str(tmp_path / "state.json"), dry_run=True)
     b.dry_run = False  # on veut sauver l'état et traiter les commandes, mais via FakeTG
     b.tg = FakeTG()

@@ -6565,7 +6565,9 @@
  "source_errors": {},
  "tg_offset": 712135672,
  "threshold_override": null,
- "translations": {},
+ "translations": {
+  "d18a07c8c68764bd": "Une chaîne de vulnérabilités affectant les clients TeamViewer Remote, Tensor et ONE pourrait permettre à un attaquant non authentifié d'exécuter du code à distance (RCE). Des versions corrigées sont disponibles pour tous les produits et toutes les plateformes concernés. Il est vivement recommandé aux utilisateurs de procéder immédiatement à la mise à jour. Les détails techniques supplémentaires ne sont pas divulgués pour le moment afin de réduire le risque d'exploitation."
+ },
  "vendor_state": {
   "cisco_seen": [
    "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-emudhra-info-ScS22A1r",

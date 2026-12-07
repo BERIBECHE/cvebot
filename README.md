@@ -23,6 +23,8 @@ Le bot prévient une seule fois si une source tombe en panne, puis quand elle re
 ## Mise en place (~15 min)
 
 1. **Créer le bot** : sur Telegram, écrire à [@BotFather](https://t.me/BotFather) → `/newbot` → noter le **token**.
+   Puis, dans un terminal : `python3 scripts/setup_telegram.py` — vérifie le token, trouve ton chat_id,
+   envoie un message de test et enregistre les secrets GitHub (étapes 2 et 5 automatisées).
 2. **Récupérer ton chat_id** : envoyer un message à ton bot, puis ouvrir
    `https://api.telegram.org/bot<TOKEN>/getUpdates` et noter `message.chat.id`
    (pour un groupe : ajouter le bot au groupe, l'id commence par `-100`).

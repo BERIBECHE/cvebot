@@ -30,6 +30,7 @@ DEFAULTS: Dict[str, Any] = {
     "kev_known": [],
     "certfr_seen": [],
     "pending_digest": [],
+    "last_digest": None,    # date locale (AAAA-MM-JJ) du dernier digest du matin
     "handled": {},          # CVE -> iso du tap « ✅ Traité »
     "history": [],          # [{ts, id, level}] alertes envoyées
     "mutes": {},            # clé (produit ou CVE, en minuscules) -> iso fin

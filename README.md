@@ -35,7 +35,7 @@ Exploitée ? 🚨 Oui, exploitée activement (CISA)
 avec des boutons vers le correctif, l'avis de l'éditeur, l'exploit public, la fiche NVD et le catalogue
 CISA. Les hashtags permettent de retrouver toutes les alertes d'un produit d'un clic.
 
-Le **digest du matin** (lun–ven, 7 h) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
+Le **digest du matin** (lun–ven, premier passage après 7 h, heure de Paris ; réglable dans `digest:` de la watchlist) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
 replie le reste par produit.
 
 Le bot prévient une seule fois si une source tombe en panne, puis quand elle revient, et signale
@@ -153,7 +153,7 @@ Le même code tourne en continu :
 PYTHONPATH=src python -m cvebot.main run --loop 300     # toutes les 5 min
 ```
 
-avec un cron `0 6 * * 1-5` pour `python -m cvebot.main digest`. Désactiver alors les workflows GitHub.
+le digest du matin part tout seul (réglage `digest:` de la watchlist). Désactiver alors les workflows GitHub.
 
 ## Architecture
 

@@ -16,6 +16,12 @@ thresholds:
   high_epss: 0.50        # EPSS >= ce seuil -> HAUTE, même hors watchlist
   group_after: 5         # au-delà de N alertes HAUTE pour un même produit dans un run -> 1 message groupé (Patch Tuesday)
 
+# Digest du matin : envoyé par le premier passage du bot après cette heure (une fois par jour).
+digest:
+  time: "07:00"
+  timezone: Europe/Paris
+  weekdays_only: true    # false = aussi le samedi et le dimanche
+
 # NVD retouche régulièrement de vieilles CVE (CPE, références) : on ignore celles publiées
 # il y a plus de N jours, sauf si elles entrent dans le catalogue CISA KEV.
 max_age_days: 30

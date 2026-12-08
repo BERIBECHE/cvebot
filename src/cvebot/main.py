@@ -11,11 +11,12 @@ import logging
 import os
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, time as dtime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
 import requests
 import yaml
+from zoneinfo import ZoneInfo
 
 from .commands import COMMANDS, parse_duration, process_updates
 from .formatter import (
@@ -501,7 +502,12 @@ class Bot:
                 elif self.watchlist.match_text(f"{it['title']} {it['summary']}"):
                     self.queue_digest({"type": "certfr", "title": it["title"], "link": it["link"]})
 
-        # 7. Sauvegarde
+        # 7. Digest du matin, envoyé par le premier passage après l'heure prévue
+        day = self.digest_due(now)
+        if day and self.guard("Digest", self.send_digest):
+            self.state["last_digest"] = day
+
+        # 8. Sauvegarde
         if nvd_ok:
             self.state["last_nvd_check"] = iso(now)
         self.state["last_run"] = iso(now)
@@ -573,7 +579,7 @@ class Bot:
             return f"⚠️ Sources en panne : {', '.join(errors)}" + (f" · {age}" if age else "")
         return "✅ Toutes les sources répondent" + (f" · {age}" if age else "")
 
-    def send_digest(self) -> None:
+    def send_digest(self) -> bool:
         escalations = self.check_escalations()
         since = now_utc() - timedelta(hours=24)
         counts: Dict[int, int] = {}
@@ -590,6 +596,7 @@ class Bot:
             silent=True,
         )
         self.state["pending_digest"] = []
+        return True
 
     def resend(self, cve_id: Optional[str] = None) -> str:
         """Renvoie une alerte déjà envoyée (par défaut la dernière), avec les données et la traduction du moment."""
@@ -611,9 +618,32 @@ class Bot:
         self.tg.send(text, kb, silent=True)
         return ""
 
+    def digest_settings(self) -> Tuple[ZoneInfo, dtime, bool]:
+        cfg = self.config.get("digest") or {}
+        hh, mm = (int(x) for x in str(cfg.get("time", "07:00")).split(":"))
+        return ZoneInfo(cfg.get("timezone", "Europe/Paris")), dtime(hh, mm), bool(cfg.get("weekdays_only", True))
+
+    def digest_due(self, now: datetime) -> Optional[str]:
+        """Date locale du digest à envoyer maintenant, ou None (déjà envoyé, trop tôt, week-end)."""
+        tz, at, weekdays_only = self.digest_settings()
+        local = now.astimezone(tz)
+        if weekdays_only and local.weekday() >= 5:
+            return None
+        if local.time() < at:
+            return None
+        day = local.date().isoformat()
+        if self.state["last_digest"] is None:
+            # Première mise en service : on ne renvoie pas le digest d'aujourd'hui, on démarre demain
+            self.state["last_digest"] = day
+            return None
+        return None if self.state["last_digest"] == day else day
+
     def digest(self) -> None:
+        """Digest forcé (workflow manuel) : compte comme le digest du jour."""
         self.handle_commands()
         self.send_digest()
+        tz, _, _ = self.digest_settings()
+        self.state["last_digest"] = now_utc().astimezone(tz).date().isoformat()
         self.state.prune()
         if not self.dry_run:
             self.state.save()

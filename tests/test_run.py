@@ -60,6 +60,7 @@ def bot(tmp_path, monkeypatch):
     b = main_mod.Bot(CONFIG, str(tmp_path / "state.json"), dry_run=True)
     b.dry_run = False  # on veut sauver l'état et traiter les commandes, mais via FakeTG
     b.tg = FakeTG()
+    b.digest_due = lambda now: None  # le digest automatique est testé à part (test_digest_schedule.py)
     return b
 
 

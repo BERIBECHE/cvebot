@@ -1,8 +1,8 @@
 name: CVE daily digest
 
+# Le digest du matin est envoyé par le workflow « CVE watch » (premier passage après 7 h,
+# heure de Paris, voir digest: dans config/watchlist.yml). Ce workflow sert à le forcer à la main.
 on:
-  schedule:
-    - cron: "0 6 * * 1-5"   # 07:00 Paris (hiver) / 08:00 (été), du lundi au vendredi
   workflow_dispatch:
 
 concurrency:

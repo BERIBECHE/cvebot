@@ -41,6 +41,7 @@ def parse_cve(item: Dict) -> CVE:
         published=c.get("published", ""),
         last_modified=c.get("lastModified", ""),
         status=c.get("vulnStatus", ""),
+        source=c.get("sourceIdentifier", "") or "",
     )
 
     metrics = c.get("metrics", {}) or {}

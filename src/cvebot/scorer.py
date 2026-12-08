@@ -34,8 +34,8 @@ def is_urgent(cvss: Optional[float], vector: Optional[str], epss: Optional[float
         return True
     if not vector:
         return True  # impossible de juger : on ne prend pas le risque de retarder
-    if "AV:N" in vector and ("PR:N" in vector or "Au:N" in vector):
-        return True
+    if "AV:N" in vector and ("PR:N" in vector or "Au:N" in vector) and "UI:R" not in vector and "UI:A" not in vector and "UI:P" not in vector:
+        return True  # à distance, sans compte, sans action de la victime (pas « ouvrir un fichier piégé »)
     if cvss is not None and cvss >= th["critical_cvss"]:
         return True
     return (epss or 0.0) >= th["critical_epss"]

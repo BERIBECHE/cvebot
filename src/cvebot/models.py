@@ -30,6 +30,7 @@ class CVE:
     cvss_version: Optional[str] = None
     cvss_vector: Optional[str] = None
     cvss_source: Optional[str] = None  # "NVD" (primary) ou "CNA" (secondary)
+    source: str = ""  # CNA qui a publié la CVE (ex. secure@microsoft.com)
     cwes: List[str] = field(default_factory=list)
     cpes: List[Tuple[str, str]] = field(default_factory=list)  # (vendor, product)
     references: List[Dict] = field(default_factory=list)  # {"url":..., "tags":[...]}

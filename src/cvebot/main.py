@@ -34,7 +34,7 @@ from .formatter import (
 )
 from .insights import build as build_insight
 from .insights import Insight, classify
-from .matcher import Product, Watchlist
+from .matcher import Product, Watchlist, is_cloud_only
 from .models import CVE, Level
 from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
@@ -134,8 +134,13 @@ class Bot:
 
     def level_for(self, cve: CVE, products: List[Product], kev_counts: bool = True) -> Optional[Level]:
         th, skip_unscored = effective(self.th, products)
+        if not (cve.kev and kev_counts) and is_cloud_only(cve.description):
+            return None  # service en ligne corrigé par l'éditeur : aucune action de ta part
         level = score(cve.cvss, bool(products), bool(cve.kev) and kev_counts, cve.epss, th, skip_unscored)
         if level == Level.HIGH and not is_urgent(cve.cvss, cve.cvss_vector, cve.epss, th):
+            return Level.MEDIUM
+        if level == Level.HIGH and "microsoft.com" in cve.source and not self.state.is_muted("Microsoft"):
+            # Microsoft passe par son bulletin (synthèse Patch Tuesday + zero-days) : pas une alerte par CVE
             return Level.MEDIUM  # grave mais pas urgente (accès local, compte requis…) : digest du matin
         return level
 
@@ -274,18 +279,26 @@ class Bot:
         if docs is None:
             return
         bootstrap = not vs["msrc_docs"]
+        fetched_at = vs.setdefault("msrc_fetched", {})
         for d in sorted(docs, key=lambda x: x.get("InitialReleaseDate", "")):
             did, current = d["ID"], d.get("CurrentReleaseDate", "")
-            if vs["msrc_docs"].get(did) == current:
+            if vs["msrc_docs"].get(did) == current and not self.msrc_refresh_due(current, fetched_at.get(did), now):
                 continue  # document inchangé : on évite de retélécharger ~20 Mo
             res = self.guard("Microsoft MSRC", fetch_msrc_doc, self.session, d["CvrfUrl"])
             if res is None:
                 return
             vulns = res[1]
+            fetched_at[did] = iso(now)
             new_doc = did not in vs["msrc_docs"]
             seen = vs["msrc_seen"].setdefault(did, {})
-            new = [v for v in vulns if v.cve not in seen]
-            flipped = [v for v in vulns if v.cve in seen and v.exploited and not seen[v.cve]]
+            # Une même CVE peut figurer dans deux bulletins du mois : jamais deux alertes
+            other: Dict[str, int] = {}
+            for k, s in vs["msrc_seen"].items():
+                if k != did:
+                    for cid, x in s.items():
+                        other[cid] = max(other.get(cid, 0), x)
+            new = [v for v in vulns if v.cve not in seen and v.cve not in other]
+            flipped = [v for v in vulns if v.cve in seen and v.exploited and not seen[v.cve] and not other.get(v.cve)]
             for v in vulns:
                 seen[v.cve] = int(v.exploited)
             vs["msrc_docs"][did] = current
@@ -295,6 +308,17 @@ class Bot:
         keep = {d["ID"] for d in docs}
         vs["msrc_docs"] = {k: v for k, v in vs["msrc_docs"].items() if k in keep}
         vs["msrc_seen"] = {k: v for k, v in vs["msrc_seen"].items() if k in keep}
+        vs["msrc_fetched"] = {k: v for k, v in fetched_at.items() if k in keep}
+
+    @staticmethod
+    def msrc_refresh_due(current: str, last_fetch: Optional[str], now) -> bool:
+        """Microsoft complète le bulletin le jour J sans changer sa date : on le relit toutes les 30 min pendant 48 h."""
+        try:
+            if parse_iso(current) < now - timedelta(hours=48):
+                return False
+        except ValueError:
+            return False
+        return not last_fetch or parse_iso(last_fetch) < now - timedelta(minutes=30)
 
     def ms_cve(self, v: MsVuln) -> CVE:
         c = CVE(id=v.cve, description=v.title, published=v.released, cvss=v.cvss, cvss_vector=v.vector,

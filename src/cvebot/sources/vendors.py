@@ -100,7 +100,8 @@ def parse_ms_vuln(v: Dict) -> Optional[MsVuln]:
     )
 
 
-def msrc_latest_docs(session: requests.Session, count: int = 2) -> List[Dict]:
+def msrc_latest_docs(session: requests.Session, count: int = 3) -> List[Dict]:
+    """Les derniers bulletins (le mois en cours existe parfois en deux : « 2026-Dec » et « Dec-2026 » précoce)."""
     r = session.get(MSRC_UPDATES, headers={"Accept": "application/json"}, timeout=60)
     r.raise_for_status()
     docs = r.json().get("value", [])

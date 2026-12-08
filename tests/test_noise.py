@@ -95,3 +95,69 @@ def test_format_batch_multi_products():
     assert "<b>Fortinet</b>" in text and "<b>Ivanti</b>" in text
     assert "#fortinet" in text and "#ivanti" in text
     assert len(text) < 4096
+
+
+# ---------------------------------------------------------------- Patch Tuesday, cloud, doublons
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+import cvebot.main as main_mod  # noqa: E402
+from cvebot.matcher import is_cloud_only  # noqa: E402
+
+RCE_NET = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+
+
+def test_user_interaction_not_urgent():
+    assert not is_urgent(8.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H", 0.01, TH)
+    assert is_urgent(7.5, RCE_NET, 0.01, TH)
+
+
+@pytest.mark.parametrize("desc,cloud", [
+    ("Heap-based buffer overflow in Microsoft Exchange Online allows an unauthorized attacker", True),
+    ("Incorrect authorization in Microsoft Azure Kubernetes Service allows", True),
+    ("Use after free in Microsoft Exchange Server allows an unauthorized attacker", False),
+    ("Azure CLI before 2.60 allows", False),
+])
+def test_cloud_only(desc, cloud):
+    assert is_cloud_only(desc) is cloud
+
+
+def _bot(tmp_path):
+    from test_run import CONFIG
+    return main_mod.Bot(CONFIG, str(tmp_path / "s.json"), dry_run=True)
+
+
+def test_microsoft_cna_goes_to_digest_unless_kev(tmp_path):
+    b = _bot(tmp_path)
+    p = b.watchlist.products[:1]
+    ms = CVE(id="CVE-2026-5", cvss=9.8, cvss_vector=RCE_NET, source="secure@microsoft.com",
+             description="Use after free in Microsoft Exchange Server allows")
+    assert b.level_for(ms, p) == Level.MEDIUM
+    ms.kev = {"cveID": "CVE-2026-5"}
+    assert b.level_for(ms, p) == Level.CRITICAL
+    cloud = CVE(id="CVE-2026-6", cvss=9.8, cvss_vector=RCE_NET, description="Overflow in Microsoft Exchange Online allows")
+    assert b.level_for(cloud, p) is None
+
+
+def test_msrc_refresh_due():
+    now = datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc)
+    due = main_mod.Bot.msrc_refresh_due
+    assert due("2026-12-08T08:00:00Z", None, now)
+    assert due("2026-12-08T08:00:00Z", "2026-12-08T18:00:00+00:00", now)
+    assert not due("2026-12-08T08:00:00Z", "2026-12-08T18:45:00+00:00", now)
+    assert not due("2026-11-10T08:00:00Z", "2026-11-11T00:00:00+00:00", now)
+
+
+def test_same_cve_in_two_msrc_docs_alerts_once(tmp_path, monkeypatch):
+    from cvebot.sources.vendors import MsVuln
+    b = _bot(tmp_path)
+    sent = []
+    monkeypatch.setattr(b, "alert_microsoft", lambda did, new, flipped, *a: sent.append((did, [v.cve for v in new + flipped])))
+    zd = MsVuln(cve="CVE-2026-9", title="Exchange", exploited=True, customer_action=True)
+    docs = [{"ID": "Dec-2026", "InitialReleaseDate": "2026-12-03T08:00:00Z", "CurrentReleaseDate": "2026-12-08T08:00:00Z", "CvrfUrl": "a"},
+            {"ID": "2026-Dec", "InitialReleaseDate": "2026-12-08T08:00:00Z", "CurrentReleaseDate": "2026-12-08T08:00:00Z", "CvrfUrl": "b"}]
+    monkeypatch.setattr(main_mod, "msrc_latest_docs", lambda s: docs)
+    monkeypatch.setattr(main_mod, "fetch_msrc_doc", lambda s, url: ("t", [zd]))
+    vs = b.state["vendor_state"]
+    vs["msrc_docs"] = {"2026-Nov": "x"}  # pas un premier démarrage
+    b.process_microsoft(vs, datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc), {})
+    assert [c for _, cves in sent for c in cves] == ["CVE-2026-9"]

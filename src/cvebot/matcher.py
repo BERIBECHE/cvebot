@@ -33,6 +33,20 @@ def subject_zone(text: str) -> str:
     return text[: m.start()] if m else text
 
 
+# Services en ligne corrigés par l'éditeur lui-même : rien à faire côté admin (sauf exploitation active)
+CLOUD_ONLY = re.compile(
+    r"\b(?:Exchange Online|SharePoint Online|Microsoft 365 Copilot|Copilot Studio|Microsoft Copilot|"
+    r"Azure (?:Kubernetes Service|API Management|AI|OpenAI|Portal|Front Door|App Service|Functions|Monitor|DevOps Services|"
+    r"Machine Learning|Cosmos DB|SQL Database|Logic Apps|Bot Service|Container Apps|Databricks|Synapse)|"
+    r"Microsoft Entra ID|Dynamics 365 (?:\(online\)|Online)|Power (?:Apps|Automate|Pages|BI) (?:service|online))\b",
+    re.IGNORECASE,
+)
+
+
+def is_cloud_only(description: str) -> bool:
+    return bool(CLOUD_ONLY.search(subject_zone(description)))
+
+
 def norm(term: str) -> str:
     return re.sub(r"[\s\-]+", "_", term.strip().lower())
 

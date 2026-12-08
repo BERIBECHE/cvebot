@@ -44,6 +44,11 @@ Exploitée ? 🚨 Oui, exploitée activement (CISA)
 avec des boutons vers le correctif, l'avis de l'éditeur, l'exploit public, la fiche NVD et le catalogue
 CISA. Les hashtags permettent de retrouver toutes les alertes d'un produit d'un clic.
 
+**Heures calmes** : de 20 h à 7 h et le week-end (heure de Paris), les alertes 🟠 ne sonnent pas et
+n'arrivent pas : elles sont gardées pour le digest, dans une section « 🌙 Arrivées la nuit / le week-end ».
+Les 🔴 (exploitées activement, critiques) arrivent toujours tout de suite. Réglage : `quiet:` dans
+`config/watchlist.yml`.
+
 Le **digest du matin** (lun–ven, premier passage après 7 h, heure de Paris ; réglable dans `digest:` de la watchlist) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
 replie le reste par produit.
 

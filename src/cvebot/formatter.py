@@ -412,6 +412,17 @@ def top_line(i: int, item: Dict) -> str:
     return f"{i}. {emoji} <a href=\"{attr(url)}\">{escape(title)}</a>" + (f" · {escape(' · '.join(extra))}" if extra else "")
 
 
+def night_line(p: Dict) -> str:
+    if p.get("type") == "vendor":
+        return f"🟠 {escape(p['vendor'])} : <a href=\"{attr(p['link'])}\">{escape(truncate(p['title'], 90))}</a>"
+    url = f"https://nvd.nist.gov/vuln/detail/{p['id']}"
+    label = p.get("label") or " / ".join(p.get("products") or []) or p["id"]
+    impact = p.get("impact") or classify(p.get("desc", ""))[2]
+    score = f" {p['cvss']:.1f}" if p.get("cvss") is not None else ""
+    flag = " · 🌐" if p.get("remote") else ""
+    return f"🟠{score} <a href=\"{attr(url)}\">{escape(label)} — {escape(impact)}</a>{flag}"
+
+
 def format_digest(
     pending: List[Dict],
     counts: Dict[int, int],
@@ -422,6 +433,8 @@ def format_digest(
     today: Optional[datetime] = None,
 ) -> str:
     today = today or datetime.now()
+    night = [p for p in pending if p.get("level", 1) >= 2]  # 🟠 gardées pendant les heures calmes
+    pending = [p for p in pending if p.get("level", 1) < 2]
     cves = [p for p in pending if p.get("type") == "cve"]
     avis = [p for p in pending if p.get("type") == "certfr"]
     vendors = [p for p in pending if p.get("type") == "vendor"]
@@ -437,10 +450,15 @@ def format_digest(
         head.append(health)
     if top:
         head += ["", "🎯 <b>À traiter en priorité</b>"] + [top_line(i + 1, t) for i, t in enumerate(top)]
+    night_folded: List[str] = []
+    if night:
+        lines = [night_line(p) for p in sorted(night, key=lambda p: (bool(p.get("remote")), p.get("cvss") or 0), reverse=True)]
+        head += ["", f"🌙 <b>Arrivées la nuit / le week-end ({len(night)})</b>"] + lines[:8]
+        night_folded = lines[8:]
     elif not counts.get(3) and not counts.get(2):
         head += ["", "✅ Aucune alerte importante ces dernières 24 h."]
 
-    folded: List[str] = []
+    folded: List[str] = list(night_folded)
     if cves:
         by_prod: Dict[str, List[Dict]] = {}
         for c in cves:

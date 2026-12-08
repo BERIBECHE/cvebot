@@ -26,6 +26,15 @@ digest:
   timezone: Europe/Paris
   weekdays_only: true    # false = aussi le samedi et le dimanche
 
+# Heures calmes : les alertes 🟠 sont gardées pour le digest du matin (section « nuit / week-end »).
+# Les 🔴 (exploitées, critiques) arrivent toujours tout de suite. Le week-end, elles attendent le
+# digest du lundi, sauf si digest.weekdays_only vaut false.
+quiet:
+  enabled: true
+  start: "20:00"
+  end: "07:00"
+  weekends: true
+
 # NVD retouche régulièrement de vieilles CVE (CPE, références) : on ignore celles publiées
 # il y a plus de N jours, sauf si elles entrent dans le catalogue CISA KEV.
 max_age_days: 30

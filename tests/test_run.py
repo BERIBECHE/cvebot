@@ -61,6 +61,7 @@ def bot(tmp_path, monkeypatch):
     b.dry_run = False  # on veut sauver l'état et traiter les commandes, mais via FakeTG
     b.tg = FakeTG()
     b.digest_due = lambda now: None  # le digest automatique est testé à part (test_digest_schedule.py)
+    b.is_quiet = lambda now: False  # heures calmes testées à part (test_quiet.py)
     return b
 
 

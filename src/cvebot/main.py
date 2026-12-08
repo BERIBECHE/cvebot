@@ -76,6 +76,7 @@ class Bot:
             self.config = yaml.safe_load(f) or {}
         self.state = State(state_path)
         self.dry_run = dry_run
+        self.quiet = False  # heures calmes : les 🟠 attendent le digest (voir quiet: dans la watchlist)
         self.session = requests.Session()
         self.session.headers["User-Agent"] = "cvebot/1.0"
         self.nvd = NVDClient(os.getenv("NVD_API_KEY") or None)
@@ -212,6 +213,9 @@ class Bot:
                           "remote": ins.remote_unauth, "kev": entry.get("kev") or ins.exploited})
 
     def alert(self, cve: CVE, level: Level, products: List[Product], escalated: bool, now, label: Optional[str] = None) -> None:
+        if self.quiet and level < Level.CRITICAL:
+            self.defer(cve, level, products, now, label)
+            return
         if cve.description_fr is None:
             self.translate_cves([cve], 500)
         ins = build_insight(cve, products, label=label)
@@ -263,10 +267,13 @@ class Bot:
         level = self.advisory_level(a)
         for c in a.cves:
             self.mark_seen(c, level, f"{a.title} {a.summary}", a.vendor, now, a.cvss)
-        if level < Level.HIGH:
+        if level < Level.HIGH or (self.quiet and level < Level.CRITICAL):
             title = self.fr(a.title)
             sev = severity_fr(a.rating) if a.rating else (f"CVSS {a.cvss:.1f}" if a.cvss is not None else "")
-            self.queue_digest({"type": "vendor", "id": a.id, "vendor": a.vendor, "title": title, "link": a.link, "severity": sev})
+            self.queue_digest({"type": "vendor", "id": a.id, "vendor": a.vendor, "title": title, "link": a.link,
+                               "severity": sev, "level": int(level)})
+            if level >= Level.HIGH:
+                self.state.record_alert(a.cves[0] if a.cves else a.id, level, now)
             return
         title, summary = self.fr_many([a.title, truncate(a.summary, 600)])
         text, kb = format_advisory(a, level, title, summary)
@@ -357,9 +364,17 @@ class Bot:
             self.state["seen"][v.cve]["kev"] = True  # exploitée selon Microsoft
             stats["alerts"] += 1
 
-        if summary:
+        if summary and self.quiet:
+            crit_n = sum(v.severity.lower() == "critical" for v in new)
+            self.queue_digest({
+                "type": "vendor", "id": f"msrc-{did}", "vendor": "Microsoft", "level": int(Level.HIGH),
+                "title": f"Patch Tuesday {ms_doc_label(did)} : {len(new)} failles corrigées, dont {crit_n} critiques",
+                "link": f"https://msrc.microsoft.com/update-guide/releaseNote/{did}", "severity": "",
+            })
+        elif summary:
             self.tg.send(format_patch_tuesday(did, new, titles, oob=not new_doc), silent=True)
             stats["alerts"] += 1
+        if summary:
             for v in new:
                 if v.exploited:
                     continue
@@ -402,6 +417,7 @@ class Bot:
         self.handle_commands()
         self.check_translation()
         self.check_gap(now, since)
+        self.quiet = self.is_quiet(now)
         stats = {"nvd": 0, "matched": 0, "alerts": 0}
 
         # 1. CISA KEV : détection des nouvelles entrées (exploitation active)
@@ -499,7 +515,9 @@ class Bot:
         self.translate_cves([c for c, *_ in criticals], 500)
         singles = [i for i in highs if i[3]]  # les escalades restent individuelles
         rest = [i for i in highs if not i[3]]
-        if len(rest) > int(self.th["group_after"]):
+        if self.quiet:
+            singles += rest  # alert() les met de côté pour le digest, sans message
+        elif len(rest) > int(self.th["group_after"]):
             self.translate_cves([i[0] for i in rest], 110)
             groups: Dict[str, List[Tuple[CVE, Insight]]] = {}
             for c, level, prods, _ in rest:
@@ -650,6 +668,31 @@ class Bot:
         text, kb = format_cve(cve, level, build_insight(cve, products), prefix="🔁 <i>Renvoi</i>")
         self.tg.send(text, kb, silent=True)
         return ""
+
+    def is_quiet(self, now: datetime) -> bool:
+        """Nuit (20 h – 7 h) ou week-end, heure de Paris par défaut : réglage quiet: de la watchlist."""
+        cfg = self.config.get("quiet") or {}
+        if not cfg.get("enabled", True):
+            return False
+        tz = ZoneInfo(cfg.get("timezone") or (self.config.get("digest") or {}).get("timezone", "Europe/Paris"))
+        local = now.astimezone(tz)
+        if cfg.get("weekends", True) and local.weekday() >= 5:
+            return True
+        start = dtime(*(int(x) for x in str(cfg.get("start", "20:00")).split(":")))
+        end = dtime(*(int(x) for x in str(cfg.get("end", "07:00")).split(":")))
+        t = local.time()
+        return (t >= start or t < end) if start > end else (start <= t < end)
+
+    def defer(self, cve: CVE, level: Level, products: List[Product], now, label: Optional[str] = None) -> None:
+        """🟠 pendant les heures calmes : gardée pour la section « nuit / week-end » du digest."""
+        ins = build_insight(cve, products, label=label)
+        self.note_insight(cve.id, ins)
+        self.queue_digest({
+            "type": "cve", "id": cve.id, "cvss": cve.cvss, "level": int(level),
+            "products": [p.name for p in products], "label": ins.label, "impact": ins.impact,
+            "remote": ins.remote_unauth, "desc": truncate(cve.description, 160),
+        })
+        self.state.record_alert(cve.id, level, now)
 
     def digest_settings(self) -> Tuple[ZoneInfo, dtime, bool]:
         cfg = self.config.get("digest") or {}

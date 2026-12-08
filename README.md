@@ -10,13 +10,18 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt publi
 | Niveau | Règle | Envoi |
 |---|---|---|
 | 🔴 CRITIQUE | CVE entrée dans le catalogue **CISA KEV** (exploitée activement), ou watchlist + CVSS ≥ 9 + EPSS ≥ 10 % | immédiat, sonore |
-| 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 % | immédiat, silencieux (groupé si > 5 pour un même produit, ex. Patch Tuesday) |
-| 🟡 MOYENNE | watchlist + CVSS 4–6.9, ou CVE pas encore scorée | digest du matin |
+| 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 %, **et** urgente : exploitable à distance sans compte, CVSS ≥ 9 ou EPSS ≥ 10 % | immédiat, silencieux ; à partir de 3 dans un même passage, **un seul message récapitulatif** |
+| 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis) | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |
 | 🪟 Microsoft | **zero-day** (« Exploited: Yes » selon Microsoft) ; **synthèse Patch Tuesday** (chiffres, critiques par composant, CVSS ≥ 8.8) ; les services cloud corrigés par Microsoft sont écartés | 🔴 immédiat / synthèse silencieuse |
 | 🛡 Fortinet PSIRT | avis CVSS ≥ 9 → 🔴, ≥ 7 → 🟠, sinon digest | immédiat / digest |
 | 🌉 Cisco PSIRT | sévérité Cisco Critical → 🔴, High → 🟠, sinon digest | immédiat / digest |
+
+Pour limiter les faux positifs, une CVE déjà analysée par la NVD n'est reconnue que par ses CPE ; une CVE
+pas encore analysée l'est si le produit est le **sujet** de la description (« A vulnerability in Veeam… »),
+pas une simple mention (« … in its PostgreSQL backend »). Réglages : `group_after` et
+`immediate_only_if_exposed` dans `config/watchlist.yml`.
 
 Les avis éditeurs arrivent souvent avant la NVD ; une CVE déjà signalée par l'éditeur n'est pas renvoyée
 par la NVD (sauf escalade, par exemple une entrée dans CISA KEV).

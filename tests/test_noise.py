@@ -1,0 +1,97 @@
+"""Moins de bruit : mots-clés comme sujet, HAUTES non urgentes au digest, un message par passage."""
+import pytest
+
+from cvebot.formatter import format_batch
+from cvebot.insights import build
+from cvebot.matcher import Product, Watchlist, subject_zone
+from cvebot.models import CVE, Level
+from cvebot.scorer import DEFAULT_THRESHOLDS, is_urgent
+
+WL = Watchlist([
+    Product("Bases de données", cpe=["postgresql:postgresql"], keywords=["PostgreSQL", "Redis"]),
+    Product("Fortinet", cpe=["fortinet:*"], keywords=["Fortinet", "FortiOS"]),
+    Product("Veeam", cpe=["veeam:*"], keywords=["Veeam"]),
+    Product("macOS", cpe=["apple:macos"], keywords=["macOS"]),
+    Product("Red Hat", cpe=["redhat:*"], keywords=["OpenShift"]),
+    Product("GitLab", cpe=["gitlab:*"], keywords=["GitLab"]),
+    Product("Docker / Kubernetes", cpe=["kubernetes:*"], keywords=["Kubernetes"]),
+])
+
+
+def names(desc, cpes=()):
+    return [p.name for p in WL.match(CVE(id="CVE-2026-1", description=desc, cpes=list(cpes)))]
+
+
+@pytest.mark.parametrize("desc", [
+    "django-tenants 3.4.8 before 4.0.1 contains an SQL injection vulnerability in its PostgreSQL backend.",
+    "NginxPulse 1.5.0 before 1.6.26 contains an unauthenticated sql injection ... stored in PostgreSQL.",
+    "RedisVectorStore is vulnerable to RediSearch query injection, Redis filter expressions...",
+    "Istio is an open platform to connect microservices. From 1.30.0, when Kubernetes Gateway API...",
+    "DeepAudit 2.0.0 through 3.8.0 contains an information disclosure ... GitLab token.",
+])
+def test_mention_is_not_subject(desc):
+    assert names(desc) == []
+
+
+@pytest.mark.parametrize("desc,expected", [
+    ("A vulnerability in Veeam Backup & Replication allows an authenticated user to...", "Veeam"),
+    ("A path traversal: '../filedir' vulnerability in Fortinet FortiOS 8.0.0 through 8.0.1 allows", "Fortinet"),
+    ("Use after free in PostgreSQL plperl allows an object creator to execute code.", "Bases de données"),
+    ("A privilege escalation flaw was found in OpenShift Operator Lifecycle Manager (OLMv0).", "Red Hat"),
+    ("A logic issue was addressed with improved checks. This issue is fixed in macOS Sequoia 15.2.", "macOS"),
+    ("GitLab has remediated an issue in GitLab EE affecting all versions from 17.0.", "GitLab"),
+])
+def test_subject_matches(desc, expected):
+    assert names(desc) == [expected]
+
+
+def test_analyzed_cve_trusts_cpes():
+    # analysée par NVD pour un autre produit : la mention de PostgreSQL ne compte pas
+    assert names("PostgreSQL client in Foo allows...", cpes=[("foo", "bar")]) == []
+    assert names("Anything", cpes=[("postgresql", "postgresql")]) == ["Bases de données"]
+
+
+def test_subject_zone():
+    assert subject_zone("A flaw was found in the Foo daemon. It allows") == "the Foo daemon"
+    assert subject_zone("Bar 1.2.3 contains") == "Bar "
+
+
+TH = dict(DEFAULT_THRESHOLDS)
+
+
+@pytest.mark.parametrize("cvss,vector,epss,urgent", [
+    (8.5, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 0.002, False),   # local, compte requis
+    (8.8, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 0.005, False),   # à distance mais compte requis
+    (7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", 0.001, True),    # à distance sans compte
+    (9.3, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H", 0.001, True),    # très grave
+    (7.8, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 0.20, True),     # exploitation probable
+    (8.0, None, None, True),                                                # vecteur inconnu : prudence
+])
+def test_is_urgent(cvss, vector, epss, urgent):
+    assert is_urgent(cvss, vector, epss, TH) is urgent
+
+
+def test_urgency_can_be_disabled():
+    assert is_urgent(8.5, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", 0, {**TH, "immediate_only_if_exposed": False})
+
+
+def test_bot_demotes_non_urgent_high(tmp_path):
+    from test_run import CONFIG
+    import cvebot.main as main_mod
+    b = main_mod.Bot(CONFIG, str(tmp_path / "s.json"), dry_run=True)
+    p = b.watchlist.products[:1]
+    local = CVE(id="CVE-2026-2", cvss=8.5, cvss_vector="CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", epss=0.001)
+    remote = CVE(id="CVE-2026-3", cvss=7.5, cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", epss=0.001)
+    assert b.level_for(local, p) == Level.MEDIUM
+    assert b.level_for(remote, p) == Level.HIGH
+
+
+def test_format_batch_multi_products():
+    def item(i, prod, vec="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"):
+        c = CVE(id=f"CVE-2026-{i}", cvss=9.8, cvss_vector=vec, description=f"A vulnerability in {prod} allows remote code execution.")
+        return c, build(c, [Product(prod)])
+    text = format_batch([("Fortinet", [item(1, "Fortinet"), item(2, "Fortinet")]), ("Ivanti", [item(3, "Ivanti")])])
+    assert text.startswith("🟠 <b>3 failles importantes</b> · Fortinet, Ivanti")
+    assert "<b>Fortinet</b>" in text and "<b>Ivanti</b>" in text
+    assert "#fortinet" in text and "#ivanti" in text
+    assert len(text) < 4096

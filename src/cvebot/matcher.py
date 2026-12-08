@@ -9,6 +9,30 @@ from typing import Dict, Iterable, List, Optional
 from .models import CVE
 
 
+# Préambules qui précèdent le vrai sujet d'une description (« A flaw was found in X… »)
+SUBJECT_PREFIX = re.compile(
+    r"^\s*(?:issue summary:\s*|in affected versions of\s+|"
+    r"(?:an?|the|multiple)\s+[\w\s'()/-]{0,60}?\b(?:flaws?|vulnerabilit(?:y|ies)|issues?|weakness|bugs?)\s+"
+    r"(?:was|were|has been|have been)\s+(?:found|discovered|identified|reported)\s+in\s+)",
+    re.IGNORECASE,
+)
+# Fin du sujet : verbe, version, ponctuation forte
+SUBJECT_END = re.compile(
+    r"[,;]|\.\s|\bv?\d+\.\d|\b(?:is|are|was|were|has|have|had|contains?|allows?|could|can|may|might|does|did|"
+    r"uses?|used|treats?|before|prior|through|up to|versions?|when|if|that|which|via|leads?|results?)\b",
+    re.IGNORECASE,
+)
+SUBJECT_MAX = 150
+
+
+def subject_zone(text: str) -> str:
+    """Le début de la description qui nomme le produit vulnérable (avant le premier verbe ou numéro de version)."""
+    text = (text or "").replace("**", "")
+    text = SUBJECT_PREFIX.sub("", text, count=1)[:SUBJECT_MAX]
+    m = SUBJECT_END.search(text, 1)  # pas au tout début (« Use after free in X… »)
+    return text[: m.start()] if m else text
+
+
 def norm(term: str) -> str:
     return re.sub(r"[\s\-]+", "_", term.strip().lower())
 
@@ -32,6 +56,12 @@ class Product:
             for k in self.keywords
             if k.strip()
         ]
+        # « This issue is fixed in macOS Sequoia 15.2 » : le produit est cité à la fin (Apple, GitLab…)
+        self._fixed_in = [
+            re.compile(r"\b(?:fixed|addressed|resolved|patched) in\s+(?:the\s+)?" + re.escape(k) + r"(?![\w-])", re.IGNORECASE)
+            for k in self.keywords
+            if k.strip()
+        ]
 
     def match_cpes(self, cpes: Iterable) -> bool:
         for vendor, product in cpes:
@@ -42,6 +72,11 @@ class Product:
 
     def match_text(self, text: str) -> bool:
         return any(p.search(text) for p in self._patterns)
+
+    def match_subject(self, text: str) -> bool:
+        """Mot-clé comme sujet de la description, pas simple mention (« … in its PostgreSQL backend »)."""
+        zone = subject_zone(text)
+        return any(p.search(zone) for p in self._patterns) or any(p.search(text or "") for p in self._fixed_in)
 
     def matched_keyword(self, text: str) -> Optional[str]:
         """Le mot-clé tel qu'écrit dans le texte (ex. « TeamViewer »), pour un libellé précis."""
@@ -103,9 +138,10 @@ class Watchlist:
     def match(self, cve: CVE) -> List[Product]:
         """CPE en priorité ; mots-clés en complément (CVE pas encore analysées par NVD)."""
         hits = [p for p in self.products if p.match_cpes(cve.cpes)]
-        if hits:
+        if hits or cve.cpes:
+            # CVE analysée par NVD : ses CPE font foi (sinon « … in its PostgreSQL backend » suffirait)
             return hits
-        return self.match_text(cve.description)
+        return [p for p in self.products if p.match_subject(cve.description)]
 
     def match_text(self, text: str) -> List[Product]:
         return [p for p in self.products if p.match_text(text)]

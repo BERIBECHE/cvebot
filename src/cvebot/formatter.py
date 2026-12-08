@@ -273,6 +273,29 @@ def format_group(product: str, items: List[Tuple[CVE, Insight]]) -> str:
     return fit(head, rest, tail)
 
 
+def format_batch(groups: List[Tuple[str, List[Tuple[CVE, Insight]]]]) -> str:
+    """Toutes les HAUTES d'un même passage en un seul message, par produit."""
+    groups = sorted(groups, key=lambda g: (-len(g[1]), g[0]))
+    if len(groups) == 1:
+        return format_group(*groups[0])
+    total = sum(len(items) for _, items in groups)
+    head = [
+        f"🟠 <b>{total} failles importantes</b> · {escape(', '.join(p for p, _ in groups[:4]))}"
+        + (" …" if len(groups) > 4 else ""),
+        impact_summary([i for _, items in groups for _, i in items]),
+    ]
+    folded: List[str] = []
+    for product, items in groups:
+        items = sorted(items, key=lambda x: (x[1].remote_unauth, x[0].cvss or 0), reverse=True)
+        block = ["", f"<b>{escape(product)}</b>"] + [group_line(c, i) for c, i in items]
+        if len(head) + len(block) <= 14:
+            head += block
+        else:
+            folded += [l for l in block if l]
+    tail = ["🌐 = exploitable à distance sans compte", hashtags([slug(p) for p, _ in groups[:5]] + ["haute"])]
+    return fit(head, folded, tail)
+
+
 # ---------------------------------------------------------------- avis éditeurs
 def format_advisory(adv, level: Level, title: str, summary: str) -> Tuple[str, Keyboard]:
     key, emoji, impact = classify(f"{adv.title} {adv.summary}")

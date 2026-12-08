@@ -23,8 +23,22 @@ DEFAULT_THRESHOLDS = {
     "critical_cvss": 9.0,
     "critical_epss": 0.10,
     "high_epss": 0.50,
-    "group_after": 5,
+    "group_after": 2,
+    "immediate_only_if_exposed": True,
 }
+
+
+def is_urgent(cvss: Optional[float], vector: Optional[str], epss: Optional[float], th: Dict) -> bool:
+    """Une HAUTE mérite une notification immédiate : exposée sans compte, très grave ou exploitation probable."""
+    if not th.get("immediate_only_if_exposed", True):
+        return True
+    if not vector:
+        return True  # impossible de juger : on ne prend pas le risque de retarder
+    if "AV:N" in vector and ("PR:N" in vector or "Au:N" in vector):
+        return True
+    if cvss is not None and cvss >= th["critical_cvss"]:
+        return True
+    return (epss or 0.0) >= th["critical_epss"]
 
 
 def thresholds(config: Dict, override: Optional[float] = None) -> Dict:

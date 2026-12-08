@@ -24,7 +24,7 @@ from .formatter import (
     format_certfr_alert,
     format_cve,
     format_digest,
-    format_group,
+    format_batch,
     format_ms_zero_day,
     format_patch_tuesday,
     format_source_error,
@@ -33,10 +33,10 @@ from .formatter import (
     truncate,
 )
 from .insights import build as build_insight
-from .insights import classify
+from .insights import Insight, classify
 from .matcher import Product, Watchlist
 from .models import CVE, Level
-from .scorer import effective, score, thresholds
+from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
 from .sources.epss import fetch_epss
 from .sources.kev import fetch_kev
@@ -134,7 +134,10 @@ class Bot:
 
     def level_for(self, cve: CVE, products: List[Product], kev_counts: bool = True) -> Optional[Level]:
         th, skip_unscored = effective(self.th, products)
-        return score(cve.cvss, bool(products), bool(cve.kev) and kev_counts, cve.epss, th, skip_unscored)
+        level = score(cve.cvss, bool(products), bool(cve.kev) and kev_counts, cve.epss, th, skip_unscored)
+        if level == Level.HIGH and not is_urgent(cve.cvss, cve.cvss_vector, cve.epss, th):
+            return Level.MEDIUM  # grave mais pas urgente (accès local, compte requis…) : digest du matin
+        return level
 
     def is_muted(self, cve: CVE, products: List[Product]) -> bool:
         if self.state.is_muted(cve.id):
@@ -459,29 +462,26 @@ class Bot:
             self.alert(c, level, products, esc, now)
             stats["alerts"] += 1
 
-        groups: Dict[str, List[Tuple[CVE, Level, List[Product], bool]]] = {}
-        for item in highs:
-            key = item[2][0].name if item[2] else "Hors watchlist (EPSS élevé)"
-            groups.setdefault(key, []).append(item)
+        # Au-delà de group_after HAUTES dans un même passage : un seul message récapitulatif
         self.translate_cves([c for c, *_ in criticals], 500)
-        for key, items in groups.items():
-            self.translate_cves([i[0] for i in items if not i[3] and len(items) > int(self.th["group_after"])], 110)
-            singles = [i for i in items if i[3]]  # les escalades restent individuelles
-            rest = [i for i in items if not i[3]]
-            if len(rest) > int(self.th["group_after"]):
-                pairs = []
-                for c, level, prods, _ in rest:
-                    ins = build_insight(c, prods)
-                    self.note_insight(c.id, ins)
-                    pairs.append((c, ins))
-                    self.state.record_alert(c.id, level, now)
-                self.tg.send(format_group(key, pairs), silent=True)
-                stats["alerts"] += len(rest)
-            else:
-                singles += rest
-            for c, level, products, esc in singles:
-                self.alert(c, level, products, esc, now)
-                stats["alerts"] += 1
+        singles = [i for i in highs if i[3]]  # les escalades restent individuelles
+        rest = [i for i in highs if not i[3]]
+        if len(rest) > int(self.th["group_after"]):
+            self.translate_cves([i[0] for i in rest], 110)
+            groups: Dict[str, List[Tuple[CVE, Insight]]] = {}
+            for c, level, prods, _ in rest:
+                ins = build_insight(c, prods)
+                self.note_insight(c.id, ins)
+                self.state.record_alert(c.id, level, now)
+                key = prods[0].name if prods else "Hors watchlist (EPSS élevé)"
+                groups.setdefault(key, []).append((c, ins))
+            self.tg.send(format_batch(list(groups.items())), silent=True)
+            stats["alerts"] += len(rest)
+        else:
+            singles += rest
+        for c, level, products, esc in singles:
+            self.alert(c, level, products, esc, now)
+            stats["alerts"] += 1
 
         # 6. CERT-FR
         items = self.guard("CERT-FR", fetch_certfr, self.session)

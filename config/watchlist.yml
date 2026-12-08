@@ -24,11 +24,11 @@ thresholds:
 digest:
   time: "07:00"
   timezone: Europe/Paris
-  weekdays_only: true    # false = aussi le samedi et le dimanche
+  weekdays_only: false   # true = du lundi au vendredi seulement
 
 # Heures calmes : les alertes 🟠 sont gardées pour le digest du matin (section « nuit / week-end »).
-# Les 🔴 (exploitées, critiques) arrivent toujours tout de suite. Le week-end, elles attendent le
-# digest du lundi, sauf si digest.weekdays_only vaut false.
+# Les 🔴 (exploitées, critiques) arrivent toujours tout de suite. Le digest part aussi le samedi et
+# le dimanche : les 🟠 de la nuit arrivent donc chaque matin.
 quiet:
   enabled: true
   start: "20:00"

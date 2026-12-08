@@ -38,9 +38,10 @@ def test_summer_time(bot):  # noqa: F811
 
 
 def test_weekend(bot):  # noqa: F811
-    assert due(bot, utc(2026, 12, 12, 9, 0)) is None          # samedi
-    bot.config["digest"] = {"weekdays_only": False}
-    assert due(bot, utc(2026, 12, 12, 9, 0)) == "2026-12-12"
+    assert due(bot, utc(2026, 12, 12, 9, 0)) == "2026-12-12"  # samedi : 7 j / 7 (watchlist)
+    bot.config["digest"] = {"weekdays_only": True}
+    bot.state["last_digest"] = "2026-12-11"
+    assert due(bot, utc(2026, 12, 12, 9, 0)) is None          # samedi, lun–ven seulement
 
 
 def test_custom_time(bot):  # noqa: F811

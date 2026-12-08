@@ -49,7 +49,7 @@ n'arrivent pas : elles sont gardées pour le digest, dans une section « 🌙 Ar
 Les 🔴 (exploitées activement, critiques) arrivent toujours tout de suite. Réglage : `quiet:` dans
 `config/watchlist.yml`.
 
-Le **digest du matin** (lun–ven, premier passage après 7 h, heure de Paris ; réglable dans `digest:` de la watchlist) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
+Le **digest du matin** (7 jours sur 7, premier passage après 7 h, heure de Paris ; réglable dans `digest:` de la watchlist) donne les compteurs, l'état du bot, le **Top 3 à traiter** et
 replie le reste par produit.
 
 Le bot prévient une seule fois si une source tombe en panne, puis quand elle revient, et signale

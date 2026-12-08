@@ -161,3 +161,17 @@ def test_same_cve_in_two_msrc_docs_alerts_once(tmp_path, monkeypatch):
     vs["msrc_docs"] = {"2026-Nov": "x"}  # pas un premier démarrage
     b.process_microsoft(vs, datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc), {})
     assert [c for _, cves in sent for c in cves] == ["CVE-2026-9"]
+
+
+def test_old_msrc_doc_newly_tracked_is_silent(tmp_path, monkeypatch):
+    from cvebot.sources.vendors import MsVuln
+    b = _bot(tmp_path)
+    sent = []
+    monkeypatch.setattr(b, "alert_microsoft", lambda did, *a: sent.append(did))
+    docs = [{"ID": "2026-Nov", "InitialReleaseDate": "2026-11-10T08:00:00Z", "CurrentReleaseDate": "2026-12-08T01:00:00Z", "CvrfUrl": "a"}]
+    monkeypatch.setattr(main_mod, "msrc_latest_docs", lambda s: docs)
+    monkeypatch.setattr(main_mod, "fetch_msrc_doc", lambda s, url: ("t", [MsVuln(cve="CVE-2026-7", title="x", exploited=True, customer_action=True)]))
+    vs = b.state["vendor_state"]
+    vs["msrc_docs"] = {"2026-Dec": "x"}
+    b.process_microsoft(vs, datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc), {})
+    assert sent == [] and "CVE-2026-7" in vs["msrc_seen"]["2026-Nov"]

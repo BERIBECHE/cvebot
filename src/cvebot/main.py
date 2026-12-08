@@ -304,11 +304,20 @@ class Bot:
             vs["msrc_docs"][did] = current
             if bootstrap or self.state.is_muted("Microsoft"):
                 continue
+            if new_doc and self.msrc_is_old(d.get("InitialReleaseDate", ""), now):
+                continue  # bulletin ancien qu'on commence juste à suivre : on enregistre sans rien renvoyer
             self.alert_microsoft(did, new, flipped, new_doc, now, stats)
         keep = {d["ID"] for d in docs}
         vs["msrc_docs"] = {k: v for k, v in vs["msrc_docs"].items() if k in keep}
         vs["msrc_seen"] = {k: v for k, v in vs["msrc_seen"].items() if k in keep}
         vs["msrc_fetched"] = {k: v for k, v in fetched_at.items() if k in keep}
+
+    @staticmethod
+    def msrc_is_old(initial: str, now) -> bool:
+        try:
+            return parse_iso(initial) < now - timedelta(days=7)
+        except ValueError:
+            return False
 
     @staticmethod
     def msrc_refresh_due(current: str, last_fetch: Optional[str], now) -> bool:

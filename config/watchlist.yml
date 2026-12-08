@@ -151,10 +151,34 @@ products:
     category: Supervision
     cpe: ["elastic:*"]
     keywords: ["Elasticsearch", "Kibana", "Logstash"]
-  - name: PRTG / SolarWinds
+  - name: PRTG
     category: Supervision
-    cpe: ["paessler:*", "solarwinds:*"]
-    keywords: ["PRTG", "SolarWinds"]
+    cpe: ["paessler:*"]
+    keywords: ["PRTG", "Paessler"]
+  - name: SolarWinds
+    category: Supervision
+    cpe: ["solarwinds:*"]
+    keywords: ["SolarWinds"]
+  - name: WhatsUp Gold
+    category: Supervision
+    cpe: ["progress:whatsup_gold", "progress:whatsupgold", "ipswitch:whatsup_gold"]
+    keywords: ["WhatsUp Gold"]
+  - name: Checkmk
+    category: Supervision
+    cpe: ["tribe29:*", "checkmk:*"]
+    keywords: ["Checkmk", "Check_MK"]
+  - name: Icinga
+    category: Supervision
+    cpe: ["icinga:*"]
+    keywords: ["Icinga"]
+  - name: LibreNMS / Cacti / Observium
+    category: Supervision
+    cpe: ["librenms:*", "cacti:cacti", "observium:*"]
+    keywords: ["LibreNMS", "Cacti", "Observium"]
+  - name: ManageEngine
+    category: Supervision
+    cpe: ["zohocorp:manageengine_*", "manageengine:*"]
+    keywords: ["ManageEngine"]
   - name: Wazuh / Graylog / Splunk
     category: Supervision
     cpe: ["wazuh:*", "graylog:*", "splunk:*"]
@@ -211,6 +235,18 @@ products:
     category: Outils
     cpe: ["glpi-project:*"]
     keywords: ["GLPI"]
+  - name: OCS Inventory
+    category: Outils
+    cpe: ["ocsinventory-ng:*", "factorfx:ocs_inventory"]
+    keywords: ["OCS Inventory"]
+  - name: Lansweeper
+    category: Outils
+    cpe: ["lansweeper:*"]
+    keywords: ["Lansweeper"]
+  - name: Freshworks (Freshservice)
+    category: Outils
+    cpe: ["freshworks:*"]
+    keywords: ["Freshservice", "Freshdesk", "Freshworks"]
   - name: Accès distant
     category: Outils
     cpe: ["teamviewer:*", "anydesk:*", "connectwise:*", "apache:guacamole"]

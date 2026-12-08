@@ -160,12 +160,40 @@ def pick_refs(cve: CVE) -> List[Tuple[str, str]]:
     return refs
 
 
+MUTE_DAYS = 7
+
+
+def action_row(cve_id: str) -> List[Dict]:
+    """Boutons de suivi : traités au prochain passage du bot (≤ 5 min)."""
+    return [
+        {"text": "✅ Traité", "callback_data": f"done:{cve_id}"},
+        {"text": f"🔕 Sourdine {MUTE_DAYS} j", "callback_data": f"mute:{cve_id}"},
+    ]
+
+
+def status_row(kind: str, cve_id: str, until: Optional[datetime] = None) -> List[Dict]:
+    """Ligne qui remplace les boutons de suivi une fois le choix fait (un tap pour annuler)."""
+    if kind == "done":
+        return [{"text": "✅ Traité · annuler", "callback_data": f"undo:{cve_id}"}]
+    if kind == "mute":
+        end = f" jusqu'au {until:%d/%m}" if until else ""
+        return [{"text": f"🔕 En sourdine{end} · annuler", "callback_data": f"unmute:{cve_id}"}]
+    return action_row(cve_id)
+
+
+def replace_action_row(keyboard: Keyboard, row: List[Dict]) -> Keyboard:
+    """Remplace la ligne de boutons de suivi (celle avec callback_data) d'un clavier existant."""
+    rows = [r for r in (keyboard or []) if not any("callback_data" in b for b in r)]
+    return rows + [row]
+
+
 def cve_keyboard(cve: CVE) -> Keyboard:
     row = [{"text": t, "url": u} for t, u in pick_refs(cve)][:2]
     row.append({"text": "🔍 Détails", "url": cve.nvd_url})
     rows = [row]
     if cve.kev:
         rows.append([{"text": "🚨 Catalogue CISA", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"}])
+    rows.append(action_row(cve.id))
     return rows
 
 
@@ -280,7 +308,7 @@ def format_ms_zero_day(v, title: str, escalated: bool = False, month: str = "") 
     return "\n".join(lines), [[
         {"text": "📄 Guide Microsoft", "url": v.url},
         {"text": "🔍 Détails", "url": f"https://nvd.nist.gov/vuln/detail/{v.cve}"},
-    ]]
+    ], action_row(v.cve)]
 
 
 def format_patch_tuesday(doc_id: str, vulns: List, titles: Dict[str, str], oob: bool = False) -> str:
@@ -379,6 +407,8 @@ def format_digest(
              f"🟡 <b>{len(cves) + len(vendors)}</b> moyenne(s)"]
     if escalations:
         stats.append(f"⬆️ {escalations} escalade(s)")
+    if handled:
+        stats.append(f"✅ {handled} traitée(s)")
     head.append(" · ".join(stats) + " <i>(24 h)</i>")
     if health:
         head.append(health)

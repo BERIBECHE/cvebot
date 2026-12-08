@@ -75,8 +75,28 @@ class TelegramClient:
     def get_updates(self, offset: int) -> List[Dict]:
         if self.dry_run:
             return []
-        data = self._call("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
+        data = self._call("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message", "callback_query"]})
         return data.get("result", [])
+
+    def answer_callback(self, callback_id: str, text: str = "") -> None:
+        """Petit message éphémère après un tap ; peut échouer si le tap date de plus de quelques minutes."""
+        if self.dry_run:
+            return
+        try:
+            self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+        except RuntimeError as exc:
+            log.info("Réponse au bouton ignorée (%s)", exc)
+
+    def edit_keyboard(self, chat_id: str, message_id: int, keyboard: Keyboard) -> None:
+        if self.dry_run:
+            return
+        try:
+            self._call("editMessageReplyMarkup", {
+                "chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": keyboard or []},
+            })
+        except RuntimeError as exc:
+            if "not modified" not in str(exc):
+                raise
 
     def set_commands(self, commands: List[Dict[str, str]]) -> None:
         if not self.dry_run:

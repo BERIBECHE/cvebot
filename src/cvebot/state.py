@@ -30,6 +30,7 @@ DEFAULTS: Dict[str, Any] = {
     "kev_known": [],
     "certfr_seen": [],
     "pending_digest": [],
+    "handled": {},          # CVE -> iso du tap « ✅ Traité »
     "history": [],          # [{ts, id, level}] alertes envoyées
     "mutes": {},            # clé (produit ou CVE, en minuscules) -> iso fin
     "extra_watch": [],
@@ -81,6 +82,7 @@ class State:
         hist_cut = at - timedelta(days=HISTORY_RETENTION_DAYS)
         self.data["history"] = [h for h in self.data["history"] if parse_iso(h["ts"]) > hist_cut]
         self.data["mutes"] = {k: v for k, v in self.data["mutes"].items() if parse_iso(v) > at}
+        self.data["handled"] = {k: v for k, v in self.data["handled"].items() if parse_iso(v) > seen_cut}
         self.data["certfr_seen"] = self.data["certfr_seen"][-600:]
 
     def save(self) -> None:

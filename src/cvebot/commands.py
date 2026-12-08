@@ -7,11 +7,11 @@ from datetime import timedelta
 from html import escape
 from typing import TYPE_CHECKING, Callable, Dict, List
 
-from .formatter import format_cve, format_cvss, truncate
+from .formatter import MUTE_DAYS, format_cve, format_cvss, replace_action_row, status_row, truncate
 from .insights import build as build_insight
 from .matcher import norm, product_from_term
 from .models import Level
-from .state import now_utc, parse_iso
+from .state import iso, now_utc, parse_iso
 
 if TYPE_CHECKING:  # pragma: no cover
     from .main import Bot
@@ -39,7 +39,11 @@ COMMANDS = [
 
 HELP = "🤖 <b>Bot de veille CVE</b>\n\n" + "\n".join(
     f"/{c['command']} — {escape(c['description'])}" for c in COMMANDS
-) + "\n\n<i>Hébergé sur GitHub Actions : réponse sous ~10 min.</i>"
+) + (
+    "\n\nSous chaque alerte : <b>✅ Traité</b> (sort du Top 3 du digest) ou <b>🔕 Sourdine 7 j</b> ;"
+    " un tap sur le bouton affiché ensuite annule."
+    "\n<i>Hébergé sur GitHub Actions : commandes et boutons pris en compte sous ~5 à 10 min.</i>"
+)
 
 
 def parse_duration(s: str) -> timedelta:
@@ -212,6 +216,8 @@ def cmd_status(bot: "Bot", arg: str) -> str:
     )
     lines.append(f"En attente du digest : {len(st['pending_digest'])}")
     lines.append(f"Watchlist : {len(bot.watchlist.products)} produits · sourdines : {len(st['mutes'])}")
+    done_week = sum(parse_iso(v) > now_utc() - timedelta(days=7) for v in st["handled"].values())
+    lines.append(f"✅ Traitées (7 j) : {done_week}")
     lines.append(f"KEV connues : {len(st['kev_known'])}")
     vs = st["vendor_state"]
     lines.append(
@@ -266,11 +272,52 @@ def handle_text(bot: "Bot", text: str) -> None:
         bot.tg.send(reply)
 
 
+CVE_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
+
+
+def handle_callback(bot: "Bot", cq: Dict) -> int:
+    """Tap sur ✅ Traité / 🔕 Sourdine (ou leur annulation) sous une alerte."""
+    msg = cq.get("message") or {}
+    chat = str((msg.get("chat") or {}).get("id", ""))
+    if chat != bot.tg.chat_id:
+        log.warning("Bouton ignoré d'un chat non autorisé")
+        return 0
+    action, _, cve_id = (cq.get("data") or "").partition(":")
+    if not CVE_ID.match(cve_id):
+        bot.tg.answer_callback(cq["id"])
+        return 0
+    st = bot.state
+    until = None
+    if action == "done":
+        st["handled"][cve_id] = iso(now_utc())
+        kind, toast = "done", f"{cve_id} marquée comme traitée"
+    elif action == "undo":
+        st["handled"].pop(cve_id, None)
+        kind, toast = "todo", f"{cve_id} de nouveau à traiter"
+    elif action == "mute":
+        until = now_utc() + timedelta(days=MUTE_DAYS)
+        st.mute(cve_id, until)
+        kind, toast = "mute", f"{cve_id} en sourdine {MUTE_DAYS} jours"
+    elif action == "unmute":
+        st.unmute(cve_id)
+        kind, toast = "todo", f"Sourdine levée pour {cve_id}"
+    else:
+        bot.tg.answer_callback(cq["id"])
+        return 0
+    bot.tg.answer_callback(cq["id"], toast)
+    keyboard = replace_action_row((msg.get("reply_markup") or {}).get("inline_keyboard"), status_row(kind, cve_id, until))
+    bot.tg.edit_keyboard(chat, msg["message_id"], keyboard)
+    return 1
+
+
 def process_updates(bot: "Bot") -> int:
     updates = bot.tg.get_updates(bot.state["tg_offset"])
     handled = 0
     for u in updates:
         bot.state["tg_offset"] = u["update_id"] + 1
+        if u.get("callback_query"):
+            handled += handle_callback(bot, u["callback_query"])
+            continue
         msg = u.get("message") or {}
         chat = str((msg.get("chat") or {}).get("id", ""))
         if chat != bot.tg.chat_id:

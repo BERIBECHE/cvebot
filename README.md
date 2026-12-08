@@ -99,6 +99,14 @@ le passage ne sauvegarde rien plutôt que d'écraser l'état.
 
 ## Commandes Telegram
 
+Sous chaque alerte, deux boutons de suivi :
+
+- **✅ Traité** — la CVE sort du « Top 3 à traiter » du digest, qui compte aussi les CVE traitées ;
+- **🔕 Sourdine 7 j** — plus de ré-alerte (escalade) pour cette CVE pendant 7 jours.
+
+Le bouton devient « ✅ Traité · annuler » ou « 🔕 En sourdine jusqu'au … · annuler ». Comme le bot tourne
+sur GitHub Actions, le tap est pris en compte au passage suivant (quelques minutes).
+
 | Commande | Effet |
 |---|---|
 | `/watch <produit>` / `/unwatch <produit>` | ajouter / retirer un produit ou éditeur |

@@ -27,6 +27,12 @@ class FakeTG:
         out, self.updates = self.updates, []
         return out
 
+    def answer_callback(self, callback_id, text=""):
+        self.toasts = getattr(self, "toasts", []) + [text]
+
+    def edit_keyboard(self, chat_id, message_id, keyboard):
+        self.edits = getattr(self, "edits", []) + [keyboard]
+
 
 class FakeNVD:
     def __init__(self, items):

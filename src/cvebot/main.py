@@ -555,7 +555,7 @@ class Bot:
         items = []
         for cid in ids:
             v = self.state["seen"].get(cid)
-            if not v or self.state.is_muted(cid):
+            if not v or self.state.is_muted(cid) or cid in self.state["handled"]:
                 continue
             items.append({"id": cid, **v})
         items.sort(key=lambda v: (bool(v.get("kev")), v.get("level", 0), bool(v.get("remote")), v.get("cvss") or 0), reverse=True)
@@ -585,7 +585,8 @@ class Bot:
         for p, t in zip(cve_items, self.fr_many([p.get("desc", "") for p in cve_items])):
             p["desc"] = t
         self.tg.send(
-            format_digest(pending, counts, escalations, top=self.top_items(since), health=self.health_line()),
+            format_digest(pending, counts, escalations, top=self.top_items(since), health=self.health_line(),
+                          handled=sum(parse_iso(v) > since for v in self.state["handled"].values())),
             silent=True,
         )
         self.state["pending_digest"] = []

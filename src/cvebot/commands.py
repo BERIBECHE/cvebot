@@ -8,7 +8,7 @@ from html import escape
 from typing import TYPE_CHECKING, Callable, Dict, List
 
 from .formatter import (MUTE_DAYS, format_cve, format_cvss, replace_action_row, replace_watch_row, status_row, truncate,
-                        unwatch_row, unwatched_row)
+                        is_watch_row, unwatch_row, unwatch_rows, unwatched_row)
 from .insights import build as build_insight
 from .matcher import norm, product_from_term
 from .models import Level
@@ -25,7 +25,7 @@ DURATION_RE = re.compile(r"^(\d+)\s*([hdjw])$", re.IGNORECASE)
 
 COMMANDS = [
     {"command": "watch", "description": "Surveiller un produit : /watch zabbix"},
-    {"command": "unwatch", "description": "Ne plus surveiller : /unwatch zabbix"},
+    {"command": "unwatch", "description": "Ne plus surveiller : /unwatch zabbix (ou en réponse à une alerte)"},
     {"command": "list", "description": "Afficher la watchlist"},
     {"command": "cve", "description": "Fiche d'une CVE : /cve CVE-2024-3400"},
     {"command": "search", "description": "CVE des 7 derniers jours : /search fortios"},
@@ -254,12 +254,36 @@ HANDLERS: Dict[str, Callable] = {
 }
 
 
-def handle_text(bot: "Bot", text: str) -> None:
+CVE_ANY = re.compile(r"CVE-\d{4}-\d{4,}")
+
+
+def products_in_message(bot: "Bot", text: str) -> List[str]:
+    """Produits suivis dont parle un message du bot (via les CVE citées, sinon le texte)."""
+    names: List[str] = []
+    for cid in CVE_ANY.findall(text or ""):
+        names += (bot.state["seen"].get(cid) or {}).get("products") or []
+    if not names:
+        names = [p.name for p in bot.watchlist.match_text(text or "")]
+    return [n for n in dict.fromkeys(names) if bot.watchlist.find(n)]
+
+
+def unwatch_from_reply(bot: "Bot", replied: str) -> str:
+    """/unwatch en réponse à une alerte (même ancienne) : retire le ou les produits de cette alerte."""
+    names = products_in_message(bot, replied)
+    if not names:
+        return "Je ne retrouve pas de produit suivi dans ce message. Utilise /unwatch &lt;produit&gt; (voir /list)."
+    return "\n".join(cmd_unwatch(bot, n) for n in names) + "\n<i>Pour annuler : /watch &lt;produit&gt;</i>"
+
+
+def handle_text(bot: "Bot", text: str, replied: str = "") -> None:
     text = text.strip()
     if not text.startswith("/"):
         return
     head, _, arg = text.partition(" ")
     name = head[1:].split("@")[0].lower()
+    if name == "unwatch" and not arg.strip() and replied:
+        bot.tg.send(unwatch_from_reply(bot, replied))
+        return
     handler = HANDLERS.get(name)
     if not handler:
         bot.tg.send(f"Commande inconnue : {escape(head)}. /help")
@@ -309,6 +333,9 @@ def handle_callback(bot: "Bot", cq: Dict) -> int:
         return 0
     bot.tg.answer_callback(cq["id"], toast)
     keyboard = replace_action_row((msg.get("reply_markup") or {}).get("inline_keyboard"), status_row(kind, cve_id, until))
+    if not any(is_watch_row(r) for r in keyboard):
+        # Message envoyé avant l'arrivée du bouton « Ne plus suivre » : on l'ajoute au passage
+        keyboard += unwatch_rows(products_in_message(bot, f"{cve_id} {msg.get('text', '')}"), limit=1)
     bot.tg.edit_keyboard(chat, msg["message_id"], keyboard)
     return 1
 
@@ -345,6 +372,7 @@ def process_updates(bot: "Bot") -> int:
             log.warning("Message ignoré d'un chat non autorisé")
             continue
         if msg.get("text"):
-            handle_text(bot, msg["text"])
+            replied = msg.get("reply_to_message") or {}
+            handle_text(bot, msg["text"], replied.get("text") or replied.get("caption") or "")
             handled += 1
     return handled

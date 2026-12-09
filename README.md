@@ -121,6 +121,10 @@ Sous chaque alerte, des boutons de suivi :
   messages récapitulatifs et les avis Fortinet / Cisco). Il devient « … n'est plus suivi · annuler » ;
   `/watch <produit>` le remet aussi.
 
+Les messages reçus avant l'arrivée de ce bouton (Telegram ne laisse pas un bot relire ses anciens
+messages) : le bouton 🗑 s'ajoute dès qu'on touche ✅ Traité ou 🔕 Sourdine, et **répondre `/unwatch`**
+à n'importe quelle alerte retire le ou les produits dont elle parle.
+
 Le bouton devient « ✅ Traité · annuler » ou « 🔕 En sourdine jusqu'au … · annuler ». Comme le bot tourne
 sur GitHub Actions, le tap est pris en compte au passage suivant (quelques minutes).
 

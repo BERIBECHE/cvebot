@@ -104,3 +104,31 @@ def test_unwatch_button_then_undo(bot):  # noqa: F811
 def test_unwatch_row_respects_telegram_limit():
     from cvebot.formatter import unwatch_rows
     assert unwatch_rows(["x" * 70, "Zabbix", "Zabbix"]) == [[{"text": "🗑 Ne plus suivre Zabbix", "callback_data": "unw:Zabbix"}]]
+
+
+def test_old_message_gets_unwatch_button_on_tap(bot):  # noqa: F811
+    bot.state["seen"]["CVE-2026-1234"] = {"ts": iso(now_utc()), "level": 2, "products": ["Zabbix"]}
+    tap(bot, "done:CVE-2026-1234")  # ancien message : liens + ✅/🔕, pas de 🗑
+    kb = bot.tg.edits[-1]
+    assert kb[-1][0]["callback_data"] == "unw:Zabbix"
+    tap(bot, "undo:CVE-2026-1234", markup=kb)
+    assert sum(1 for r in bot.tg.edits[-1] for b in r if b.get("callback_data") == "unw:Zabbix") == 1
+
+
+def reply(bot, text, replied):
+    bot.tg.updates = [{"update_id": 8, "message": {"chat": {"id": "42"}, "text": text,
+                                                   "reply_to_message": {"text": replied}}}]
+    bot.tg.messages.clear()
+    return process_updates(bot)
+
+
+def test_unwatch_in_reply_to_old_alert(bot):  # noqa: F811
+    bot.state["seen"]["CVE-2026-1234"] = {"ts": iso(now_utc()), "level": 2, "products": ["Zabbix"]}
+    reply(bot, "/unwatch", "🟠 Zabbix — injection SQL\nCVE-2026-1234 …")
+    assert bot.watchlist.find("Zabbix") is None
+    assert "retiré" in bot.tg.messages[-1]["text"]
+    # message récapitulatif sans CVE connue : le texte suffit
+    reply(bot, "/unwatch", "🟠 3 failles importantes · Veeam")
+    assert bot.watchlist.find("Veeam") is None
+    reply(bot, "/unwatch", "bonjour")
+    assert "Je ne retrouve pas" in bot.tg.messages[-1]["text"]

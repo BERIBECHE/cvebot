@@ -9,14 +9,14 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt publi
 
 | Niveau | Règle | Envoi |
 |---|---|---|
-| 🔴 CRITIQUE | CVE entrée dans le catalogue **CISA KEV** (exploitée activement), ou watchlist + CVSS ≥ 9 + EPSS ≥ 10 % | immédiat, sonore |
+| 🔴 CRITIQUE | CVE de ta watchlist (ou Microsoft) entrée dans le catalogue **CISA KEV** (exploitée activement) — hors watchlist : digest —, ou watchlist + CVSS ≥ 9 + EPSS ≥ 10 % | immédiat, sonore |
 | 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 %, **et** urgente : exploitable à distance sans compte, CVSS ≥ 9 ou EPSS ≥ 10 % | immédiat, silencieux ; à partir de 3 dans un même passage, **un seul message récapitulatif** |
 | 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis) | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |
 | 🪟 Microsoft | les CVE Microsoft ne sont **pas** envoyées une par une depuis la NVD (digest) ; seuls comptent le bulletin MSRC — relu toutes les 30 min le jour de sa sortie — et ses **zero-day** (« Exploited: Yes » selon Microsoft) ; **synthèse Patch Tuesday** (chiffres, critiques par composant, CVSS ≥ 8.8) ; les services cloud corrigés par Microsoft sont écartés | 🔴 immédiat / synthèse silencieuse |
-| 🛡 Fortinet PSIRT | avis CVSS ≥ 9 → 🔴, ≥ 7 → 🟠, sinon digest | immédiat / digest |
-| 🌉 Cisco PSIRT | sévérité Cisco Critical → 🔴, High → 🟠, sinon digest | immédiat / digest |
+| 🛡 Fortinet PSIRT | avis **exploité** (selon Fortinet ou la CISA) → 🔴, CVSS ≥ 7 → 🟠, sinon digest ; plus de 2 avis d'un coup → **un seul message** ; les CVE Fortinet de la NVD ne sont pas renvoyées en double | immédiat / digest |
+| 🌉 Cisco PSIRT | avis **exploité** → 🔴, sévérité Critical ou High → 🟠, sinon digest ; mêmes regroupement et dédoublonnage | immédiat / digest |
 
 Une faille qui demande une action de la victime (ouvrir un fichier, se connecter à un serveur piégé) n'est
 pas « urgente » ; une faille de service en ligne corrigé par l'éditeur (Exchange Online, Azure…) est écartée,
@@ -113,10 +113,13 @@ le passage ne sauvegarde rien plutôt que d'écraser l'état.
 
 ## Commandes Telegram
 
-Sous chaque alerte, deux boutons de suivi :
+Sous chaque alerte, des boutons de suivi :
 
 - **✅ Traité** — la CVE sort du « Top 3 à traiter » du digest, qui compte aussi les CVE traitées ;
-- **🔕 Sourdine 7 j** — plus de ré-alerte (escalade) pour cette CVE pendant 7 jours.
+- **🔕 Sourdine 7 j** — plus de ré-alerte (escalade) pour cette CVE pendant 7 jours ;
+- **🗑 Ne plus suivre <produit>** — retire le produit de la watchlist, comme `/unwatch` (aussi sous les
+  messages récapitulatifs et les avis Fortinet / Cisco). Il devient « … n'est plus suivi · annuler » ;
+  `/watch <produit>` le remet aussi.
 
 Le bouton devient « ✅ Traité · annuler » ou « 🔕 En sourdine jusqu'au … · annuler ». Comme le bot tourne
 sur GitHub Actions, le tap est pris en compte au passage suivant (quelques minutes).

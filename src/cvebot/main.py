@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, time as dtime, timedelta
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo
 from .commands import COMMANDS, parse_duration, process_updates
 from .formatter import (
     format_advisory,
+    format_advisory_batch,
     format_certfr_alert,
     format_cve,
     format_digest,
@@ -31,6 +33,7 @@ from .formatter import (
     ms_doc_label,
     severity_fr,
     truncate,
+    unwatch_rows,
 )
 from .insights import build as build_insight
 from .insights import Insight, classify
@@ -55,6 +58,13 @@ OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards
 FIRST_RUN_WINDOW = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
 PATCH_TUESDAY_MIN = 10
+VENDOR_CNA = {"fortinet.com": "Fortinet", "cisco.com": "Cisco", "microsoft.com": "Microsoft"}
+# L'éditeur signale une exploitation active (« Cisco is not aware of… » ne doit pas compter)
+EXPLOITED_RE = re.compile(
+    r"exploited in the wild|(?<!not )aware of (?:\w+ ){0,6}(?:exploitation|malicious use|being exploited)"
+    r"|observed (?:\w+ ){0,4}exploit|actively exploited|has been exploited",
+    re.IGNORECASE,
+)
 GAP_ALERT = timedelta(minutes=60)      # au-delà, on signale que GitHub a sauté des passages                 # au-delà : un message de synthèse plutôt que des alertes une à une
 
 
@@ -138,6 +148,13 @@ class Bot:
         if not (cve.kev and kev_counts) and is_cloud_only(cve.description):
             return None  # service en ligne corrigé par l'éditeur : aucune action de ta part
         level = score(cve.cvss, bool(products), bool(cve.kev) and kev_counts, cve.epss, th, skip_unscored)
+        if level == Level.CRITICAL and cve.kev and not products and "microsoft.com" not in cve.source:
+            # Exploitée, mais sur un produit que tu ne suis pas (WhatsApp Android, F5 AI…) : digest
+            return Level.MEDIUM
+        cna = next((v for d, v in VENDOR_CNA.items() if d in cve.source), None)
+        if level == Level.HIGH and cna in ("Fortinet", "Cisco") and self.watchlist.find(cna):
+            # Déjà annoncée par l'avis Fortinet / Cisco (flux PSIRT) : pas une seconde alerte via la NVD
+            return Level.MEDIUM
         if level == Level.HIGH and not is_urgent(cve.cvss, cve.cvss_vector, cve.epss, th):
             return Level.MEDIUM
         if level == Level.HIGH and "microsoft.com" in cve.source and not self.state.is_muted("Microsoft"):
@@ -221,6 +238,7 @@ class Bot:
         ins = build_insight(cve, products, label=label)
         self.note_insight(cve.id, ins)
         text, kb = format_cve(cve, level, ins, escalated)
+        kb = kb + unwatch_rows([p.name for p in products], limit=1)
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
         self.state.record_alert(cve.id, level, now)
 
@@ -240,6 +258,8 @@ class Bot:
         vs = self.state["vendor_state"]
         self.process_microsoft(vs, now, stats)
         for vendor, fetch in (("Fortinet", fetch_fortinet), ("Cisco", fetch_cisco)):
+            if not self.watchlist.find(vendor):
+                continue  # retiré de la watchlist (bouton « Ne plus suivre » ou /unwatch)
             advs = self.guard(f"{vendor} PSIRT", fetch, self.session)
             if advs is None:
                 continue
@@ -249,21 +269,35 @@ class Bot:
             vs[key] = (vs[key] + [a.id for a in new])[-500:]
             if not seen or self.state.is_muted(vendor):  # premier passage : on initialise sans alerter
                 continue
-            for a in reversed(new):  # du plus ancien au plus récent
-                self.alert_advisory(a, now, stats)
+            ready = [x for x in (self.alert_advisory(a, now, stats) for a in reversed(new)) if x]
+            if len(ready) > int(self.th["group_after"]):
+                # Salve d'avis (Fortinet publie le 2e mardi du mois) : un seul message
+                titles = self.fr_many([a.title for a, _ in ready])
+                items = [(a, lvl, t) for (a, lvl), t in zip(ready, titles)]
+                top = max(lvl for _, lvl in ready)
+                self.tg.send(format_advisory_batch(vendor, items), unwatch_rows([vendor]) or None, silent=top < Level.CRITICAL)
+                for a, lvl in ready:
+                    self.state.record_alert(a.cves[0] if a.cves else a.id, lvl, now)
+                stats["alerts"] += len(ready)
+            else:
+                for a, lvl in ready:
+                    self.send_advisory(a, lvl, now, stats)
 
     def advisory_level(self, a: Advisory) -> Level:
-        if a.vendor == "Cisco":
-            return {"critical": Level.CRITICAL, "high": Level.HIGH}.get(a.rating.lower(), Level.MEDIUM)
-        if a.cvss is not None and a.cvss >= self.th["critical_cvss"]:
+        """🔴 seulement si l'éditeur (ou la CISA) signale une exploitation ; sinon 🟠 au plus."""
+        kev = self._kev or {}
+        if EXPLOITED_RE.search(f"{a.title} {a.summary}") or any(c in kev for c in a.cves):
             return Level.CRITICAL
+        if a.vendor == "Cisco":
+            return Level.HIGH if a.rating.lower() in ("critical", "high") else Level.MEDIUM
         if a.cvss is not None and a.cvss >= self.th["min_cvss_alert"]:
             return Level.HIGH
         return Level.MEDIUM
 
-    def alert_advisory(self, a: Advisory, now, stats: Dict[str, int]) -> None:
+    def alert_advisory(self, a: Advisory, now, stats: Dict[str, int]) -> Optional[Tuple[Advisory, Level]]:
+        """Classe l'avis : digest, ou (avis, niveau) à envoyer maintenant."""
         if a.cves and all(self.state.is_muted(c) for c in a.cves):
-            return
+            return None
         level = self.advisory_level(a)
         for c in a.cves:
             self.mark_seen(c, level, f"{a.title} {a.summary}", a.vendor, now, a.cvss)
@@ -274,9 +308,13 @@ class Bot:
                                "severity": sev, "level": int(level)})
             if level >= Level.HIGH:
                 self.state.record_alert(a.cves[0] if a.cves else a.id, level, now)
-            return
+            return None
+        return a, level
+
+    def send_advisory(self, a: Advisory, level: Level, now, stats: Dict[str, int]) -> None:
         title, summary = self.fr_many([a.title, truncate(a.summary, 600)])
         text, kb = format_advisory(a, level, title, summary)
+        kb = kb + unwatch_rows([a.vendor])
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
         self.state.record_alert(a.cves[0] if a.cves else a.id, level, now)
         stats["alerts"] += 1
@@ -526,7 +564,7 @@ class Bot:
                 self.state.record_alert(c.id, level, now)
                 key = prods[0].name if prods else "Hors watchlist (EPSS élevé)"
                 groups.setdefault(key, []).append((c, ins))
-            self.tg.send(format_batch(list(groups.items())), silent=True)
+            self.tg.send(format_batch(list(groups.items())), unwatch_rows(list(groups), limit=4) or None, silent=True)
             stats["alerts"] += len(rest)
         else:
             singles += rest

@@ -21,7 +21,7 @@ class FakeTG:
         self.updates = []
 
     def send(self, text, keyboard=None, silent=False, chat_id=None):
-        self.messages.append({"text": text, "silent": silent})
+        self.messages.append({"text": text, "silent": silent, "keyboard": keyboard})
 
     def get_updates(self, offset):
         out, self.updates = self.updates, []

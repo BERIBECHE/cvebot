@@ -78,3 +78,29 @@ def test_old_state_without_handled(tmp_path):
 def test_replace_action_row_keeps_links():
     kb = replace_action_row([URL_ROW, status_row("todo", "CVE-1")], status_row("done", "CVE-1"))
     assert kb[0] == URL_ROW and len(kb) == 2
+
+
+def test_unwatch_button_then_undo(bot):  # noqa: F811
+    from cvebot.formatter import unwatch_row
+    markup = [URL_ROW, status_row("todo", "CVE-2026-1234"), unwatch_row("Zabbix")]
+    assert tap(bot, "unw:Zabbix", markup=markup) == 1
+    assert bot.watchlist.find("Zabbix") is None
+    assert "Zabbix" in bot.state["removed_watch"]
+    kb = bot.tg.edits[-1]
+    assert kb[1] == markup[1]  # ✅ Traité / 🔕 Sourdine intacts
+    assert kb[2][0]["callback_data"] == "rew:Zabbix"
+    assert "retiré" in bot.tg.toasts[-1]
+
+    tap(bot, "rew:Zabbix", markup=kb)
+    assert bot.watchlist.find("Zabbix") is not None
+    assert bot.tg.edits[-1][2] == unwatch_row("Zabbix")
+
+    # ✅ Traité ne fait pas disparaître le bouton « Ne plus suivre »
+    tap(bot, "done:CVE-2026-1234", markup=markup)
+    assert bot.tg.edits[-1][2] == unwatch_row("Zabbix")
+    assert bot.tg.edits[-1][1][0]["callback_data"] == "undo:CVE-2026-1234"
+
+
+def test_unwatch_row_respects_telegram_limit():
+    from cvebot.formatter import unwatch_rows
+    assert unwatch_rows(["x" * 70, "Zabbix", "Zabbix"]) == [[{"text": "🗑 Ne plus suivre Zabbix", "callback_data": "unw:Zabbix"}]]

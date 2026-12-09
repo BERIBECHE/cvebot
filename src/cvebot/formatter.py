@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import html
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .insights import Insight, access_words, classify, clean_desc, product_tag, risk_bar, slug
 
@@ -181,10 +181,44 @@ def status_row(kind: str, cve_id: str, until: Optional[datetime] = None) -> List
     return action_row(cve_id)
 
 
+WATCH_PREFIXES = ("unw:", "rew:")
+
+
+def unwatch_row(product: str) -> Optional[List[Dict]]:
+    """Bouton « Ne plus suivre » : retire le produit de la watchlist (un tap pour annuler)."""
+    data = f"unw:{product}"
+    if len(data.encode()) > 64:  # limite Telegram de callback_data
+        return None
+    return [{"text": f"🗑 Ne plus suivre {product}", "callback_data": data}]
+
+
+def unwatch_rows(products: List[str], limit: int = 3) -> Keyboard:
+    rows = [unwatch_row(p) for p in dict.fromkeys(products)]
+    return [r for r in rows if r][:limit]
+
+
+def unwatched_row(product: str) -> List[Dict]:
+    return [{"text": f"🗑 {product} n'est plus suivi · annuler", "callback_data": f"rew:{product}"}]
+
+
+def is_watch_row(row: List[Dict]) -> bool:
+    return any(str(b.get("callback_data", "")).startswith(WATCH_PREFIXES) for b in row)
+
+
 def replace_action_row(keyboard: Keyboard, row: List[Dict]) -> Keyboard:
-    """Remplace la ligne de boutons de suivi (celle avec callback_data) d'un clavier existant."""
-    rows = [r for r in (keyboard or []) if not any("callback_data" in b for b in r)]
+    """Remplace la ligne ✅ Traité / 🔕 Sourdine d'un clavier existant (les boutons « Ne plus suivre » restent)."""
+    rows = list(keyboard or [])
+    for i, r in enumerate(rows):
+        if any("callback_data" in b for b in r) and not is_watch_row(r):
+            rows[i] = row
+            return rows
     return rows + [row]
+
+
+def replace_watch_row(keyboard: Keyboard, product: str, row: List[Dict]) -> Keyboard:
+    """Remplace le bouton « Ne plus suivre <produit> » (ou son annulation) d'un clavier existant."""
+    datas = {f"unw:{product}", f"rew:{product}"}
+    return [row if any(b.get("callback_data") in datas for b in r) else r for r in (keyboard or [])]
 
 
 def cve_keyboard(cve: CVE) -> Keyboard:
@@ -297,6 +331,21 @@ def format_batch(groups: List[Tuple[str, List[Tuple[CVE, Insight]]]]) -> str:
 
 
 # ---------------------------------------------------------------- avis éditeurs
+def format_advisory_batch(vendor: str, items: List[Tuple[Any, Level, str]]) -> str:
+    """Plusieurs avis d'un même éditeur dans un passage (ex. Fortinet le 2e mardi du mois) : un seul message."""
+    top = max(level for _, level, _ in items)
+    head = [f"{top.emoji} <b>{escape(vendor)} : {len(items)} nouveaux avis de sécurité</b>"]
+    items = sorted(items, key=lambda x: (x[1], x[0].cvss or 0), reverse=True)
+    lines = []
+    for adv, level, title in items:
+        sev = f"CVSS {adv.cvss:.1f}" if adv.cvss is not None else severity_fr(adv.rating) if adv.rating else ""
+        lines.append(f"{level.emoji} <a href=\"{escape(adv.link)}\">{escape(truncate(title, 90))}</a>"
+                     + (f" · {escape(sev)}" if sev else ""))
+    tail = [f"<b>À faire :</b> appliquer les correctifs {escape(vendor)} concernés",
+            hashtags([slug(vendor), "avis_editeur"])]
+    return fit(head + lines[:10], lines[10:], tail)
+
+
 def format_advisory(adv, level: Level, title: str, summary: str) -> Tuple[str, Keyboard]:
     key, emoji, impact = classify(f"{adv.title} {adv.summary}")
     lines = [f"{level.emoji} <b>{escape(adv.vendor)} — {escape(impact)}</b>", escape(title)]

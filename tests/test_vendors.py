@@ -90,10 +90,13 @@ def test_fortinet_cisco_bootstrap_then_alert(bot, monkeypatch):
     stats = run(bot, monkeypatch)
     texts = [m["text"] for m in bot.tg.messages]
     assert stats["alerts"] == 2
-    assert any(t.startswith("🔴 <b>Fortinet — ") and "#avis_editeur" in t for t in texts)
+    # CVSS 9.8 sans exploitation signalée : 🟠, plus 🔴
+    assert any(t.startswith("🟠 <b>Fortinet — ") and "#avis_editeur" in t for t in texts)
     assert any(t.startswith("🟠 <b>Cisco — ") for t in texts)
     assert [p["id"] for p in bot.state["pending_digest"]] == ["Fortinet-3"]  # CVSS 4 -> digest
-    assert bot.state["seen"]["CVE-2026-1111"]["level"] == 3  # la NVD ne la renverra pas
+    assert bot.state["seen"]["CVE-2026-1111"]["level"] == 2  # la NVD ne la renverra pas
+    kb = [b["callback_data"] for m in bot.tg.messages for r in (m.get("keyboard") or []) for b in r if "callback_data" in b]
+    assert "unw:Fortinet" in kb and "unw:Cisco" in kb
 
 
 def test_vendor_mute(bot, monkeypatch):
@@ -205,3 +208,26 @@ def test_last_resends_translated(bot, monkeypatch):
     assert len(bot.tg.messages) == 1
     t = bot.tg.messages[0]["text"]
     assert t.startswith("🔁 <i>Renvoi</i>") and "CVE-2026-8100" in t and "FR: A heap overflow" in t
+
+
+def test_vendor_burst_is_one_message(bot, monkeypatch):
+    setup_vendors(monkeypatch, forti=[adv("Fortinet", 0, 9.8)])
+    run(bot, monkeypatch)
+    burst = [adv("Fortinet", n, 9.8 if n % 2 else 7.5) for n in range(1, 8)]
+    burst[0].summary = "Fortinet has observed this to be exploited in the wild."
+    setup_vendors(monkeypatch, forti=burst)
+    stats = run(bot, monkeypatch)
+    assert stats["alerts"] == 7
+    assert len(bot.tg.messages) == 1
+    m = bot.tg.messages[0]
+    assert m["text"].startswith("🔴 <b>Fortinet : 7 nouveaux avis") and not m["silent"]  # un exploité
+    assert m["keyboard"] == [[{"text": "🗑 Ne plus suivre Fortinet", "callback_data": "unw:Fortinet"}]]
+
+
+def test_unwatched_vendor_feed_is_skipped(bot, monkeypatch):
+    setup_vendors(monkeypatch, forti=[adv("Fortinet", 0, 9.8)])
+    run(bot, monkeypatch)
+    bot.state["removed_watch"].append("Fortinet")
+    bot.reload_watchlist()
+    setup_vendors(monkeypatch, forti=[adv("Fortinet", 1, 9.8)])
+    assert run(bot, monkeypatch)["alerts"] == 0

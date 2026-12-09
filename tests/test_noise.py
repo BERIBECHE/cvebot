@@ -175,3 +175,35 @@ def test_old_msrc_doc_newly_tracked_is_silent(tmp_path, monkeypatch):
     vs["msrc_docs"] = {"2026-Dec": "x"}
     b.process_microsoft(vs, datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc), {})
     assert sent == [] and "CVE-2026-7" in vs["msrc_seen"]["2026-Nov"]
+
+
+def test_kev_outside_watchlist_goes_to_digest(tmp_path):
+    b = _bot(tmp_path)
+    wa = CVE(id="CVE-2026-7", cvss=3.5, source="security@meta.com", kev={"cveID": "CVE-2026-7"},
+             description="Incomplete validation in WhatsApp for Android allows")
+    assert b.level_for(wa, []) == Level.MEDIUM
+    assert b.level_for(wa, b.watchlist.products[:1]) == Level.CRITICAL  # dans ta watchlist : 🔴
+    net = CVE(id="CVE-2026-8", cvss=9.8, source="secure@microsoft.com", kev={"cveID": "CVE-2026-8"},
+              description="Code injection in .NET Framework allows")
+    assert b.level_for(net, []) == Level.CRITICAL  # Microsoft exploitée : parc Windows
+
+
+def test_fortinet_cna_high_not_sent_twice(tmp_path):
+    b = _bot(tmp_path)
+    p = [b.watchlist.find("Fortinet")]
+    c = CVE(id="CVE-2026-9", cvss=9.8, cvss_vector=RCE_NET, source="psirt@fortinet.com",
+            description="A path traversal vulnerability in Fortinet FortiAnalyzer 8.0.0 allows")
+    assert b.level_for(c, p) == Level.MEDIUM  # l'avis PSIRT a déjà alerté
+    c.kev = {"cveID": "CVE-2026-9"}
+    assert b.level_for(c, p) == Level.CRITICAL
+
+
+@pytest.mark.parametrize("text,exploited", [
+    ("Fortinet has observed this to be exploited in the wild.", True),
+    ("Fortinet is aware of an instance of this vulnerability being exploited", True),
+    ("The Cisco PSIRT is aware of attempted exploitation of this vulnerability", True),
+    ("The Cisco PSIRT is not aware of any public announcements or malicious use", False),
+    ("A path traversal vulnerability in FortiOS may allow an attacker", False),
+])
+def test_exploited_re(text, exploited):
+    assert bool(main_mod.EXPLOITED_RE.search(text)) is exploited

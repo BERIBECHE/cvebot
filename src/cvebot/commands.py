@@ -7,7 +7,8 @@ from datetime import timedelta
 from html import escape
 from typing import TYPE_CHECKING, Callable, Dict, List
 
-from .formatter import MUTE_DAYS, format_cve, format_cvss, replace_action_row, status_row, truncate
+from .formatter import (MUTE_DAYS, format_cve, format_cvss, replace_action_row, replace_watch_row, status_row, truncate,
+                        unwatch_row, unwatched_row)
 from .insights import build as build_insight
 from .matcher import norm, product_from_term
 from .models import Level
@@ -40,8 +41,8 @@ COMMANDS = [
 HELP = "🤖 <b>Bot de veille CVE</b>\n\n" + "\n".join(
     f"/{c['command']} — {escape(c['description'])}" for c in COMMANDS
 ) + (
-    "\n\nSous chaque alerte : <b>✅ Traité</b> (sort du Top 3 du digest) ou <b>🔕 Sourdine 7 j</b> ;"
-    " un tap sur le bouton affiché ensuite annule."
+    "\n\nSous chaque alerte : <b>✅ Traité</b> (sort du Top 3 du digest) ou <b>🔕 Sourdine 7 j</b>, et <b>🗑 Ne plus suivre</b>"
+    " le produit (comme /unwatch) ; un tap sur le bouton affiché ensuite annule."
     "\n<i>Hébergé sur GitHub Actions : commandes et boutons pris en compte sous ~5 à 10 min.</i>"
 )
 
@@ -283,6 +284,8 @@ def handle_callback(bot: "Bot", cq: Dict) -> int:
         log.warning("Bouton ignoré d'un chat non autorisé")
         return 0
     action, _, cve_id = (cq.get("data") or "").partition(":")
+    if action in ("unw", "rew"):
+        return handle_watch_button(bot, cq, msg, chat, action, cve_id)
     if not CVE_ID.match(cve_id):
         bot.tg.answer_callback(cq["id"])
         return 0
@@ -306,6 +309,24 @@ def handle_callback(bot: "Bot", cq: Dict) -> int:
         return 0
     bot.tg.answer_callback(cq["id"], toast)
     keyboard = replace_action_row((msg.get("reply_markup") or {}).get("inline_keyboard"), status_row(kind, cve_id, until))
+    bot.tg.edit_keyboard(chat, msg["message_id"], keyboard)
+    return 1
+
+
+def handle_watch_button(bot: "Bot", cq: Dict, msg: Dict, chat: str, action: str, product: str) -> int:
+    """🗑 Ne plus suivre <produit> (et son annulation) : même effet que /unwatch et /watch."""
+    if action == "unw":
+        p = bot.watchlist.find(product)
+        if p:
+            cmd_unwatch(bot, p.name)
+            product = p.name
+        toast, row = f"{product} retiré de la watchlist", unwatched_row(product)
+    else:
+        if not bot.watchlist.find(product):
+            cmd_watch(bot, product)
+        toast, row = f"{product} de nouveau suivi", unwatch_row(product)
+    bot.tg.answer_callback(cq["id"], toast)
+    keyboard = replace_watch_row((msg.get("reply_markup") or {}).get("inline_keyboard"), product, row)
     bot.tg.edit_keyboard(chat, msg["message_id"], keyboard)
     return 1
 

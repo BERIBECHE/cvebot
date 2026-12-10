@@ -50,3 +50,34 @@ def test_web_help_desk_alert_before_nvd(bot, monkeypatch):  # noqa: F811
     # Revue au passage suivant (recouvrement, ou reprise par la NVD) : pas de seconde alerte
     bot.tg.messages.clear()
     assert bot.run()["alerts"] == 0
+
+
+def test_updated_list():
+    text = load("cveorg_deltalog_head.json")
+    upd = [cid for cid, _ in parse_delta_head(text, datetime(2026, 12, 10, 17, 25, tzinfo=timezone.utc), updated=True)]
+    assert "CVE-2026-119813" in upd and "CVE-2026-133966" not in upd
+
+
+def test_cisa_adp_score_when_cna_has_none():
+    rec = json.loads(load("cveorg_CVE-2026-28333.json"))
+    rec["containers"]["cna"]["metrics"] = []
+    rec["containers"]["adp"] = [{"metrics": [{"cvssV3_1": {"baseScore": 8.8, "vectorString": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}}]}]
+    c = parse_record(rec)
+    assert c.cvss == 8.8 and c.cvss_source == "CISA"
+    rec["containers"]["adp"] = []
+    assert parse_record(rec).cvss is None
+
+
+def test_unscored_then_scored_by_cisa_escalates(bot, monkeypatch):  # noqa: F811
+    rec = json.loads(load("cveorg_CVE-2026-28333.json"))
+    rec["containers"]["cna"]["metrics"] = []
+    c = parse_record(rec)
+    c.published = main_mod.iso(main_mod.now_utc())
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: [c])
+    bot.nvd = FakeNVD([])
+    assert bot.run()["alerts"] == 0  # pas encore de score : digest
+    assert bot.state["seen"]["CVE-2026-28333"]["level"] == 1
+    c2 = parse_record(json.loads(load("cveorg_CVE-2026-28333.json")))  # fiche mise à jour, score 9.9
+    c2.published = c.published
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: [c2])
+    assert bot.run()["alerts"] == 1

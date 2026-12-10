@@ -1,4 +1,8 @@
-"""CVE.org (dépôt CVEProject/cvelistV5) : les CVE dès leur publication par l'éditeur (CNA).
+"""CVE.org (dépôt CVEProject/cvelistV5) : source principale, les CVE dès leur publication par l'éditeur (CNA).
+
+Délai mesuré entre la publication et deltaLog.json : ~4 min en médiane, ~10 min pour 90 % des CVE.
+Les fiches *modifiées* sont relues aussi : la CISA (conteneur « ADP », Vulnrichment) y ajoute souvent
+le score CVSS des CVE publiées sans score, bien avant la NVD ; la CVE est alors réévaluée.
 
 La NVD reprend chaque CVE avec un délai (souvent une à plusieurs heures) : lire cve.org permet
 d'alerter aussitôt que l'éditeur publie (ex. SolarWinds Web Help Desk, 10/12/2026). La NVD
@@ -11,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -20,7 +25,9 @@ from ..models import CVE
 
 DELTA_LOG = "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/deltaLog.json"
 HEAD_BYTES = 600_000  # ~ les 80 derniers lots (≈ 12 h), largement de quoi couvrir un trou de passages
-MAX_RECORDS = 150     # garde-fou par passage
+MAX_NEW = 200         # garde-fous par passage (les nouvelles d'abord)
+MAX_UPDATED = 80
+WORKERS = 8
 
 FETCH_RE = re.compile(r'"fetchTime"\s*:\s*"([^"]+)"')
 ENTRY_RE = re.compile(r'"cveId"\s*:\s*"(CVE-\d{4}-\d{4,})".*?"githubLink"\s*:\s*"([^"]+)"', re.DOTALL)
@@ -30,26 +37,27 @@ def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def parse_delta_head(text: str, since: datetime) -> List[Tuple[str, str]]:
-    """(id, lien) des CVE *nouvelles* apparues dans les lots postérieurs à since (texte éventuellement tronqué)."""
+def parse_delta_head(text: str, since: datetime, updated: bool = False) -> List[Tuple[str, str]]:
+    """(id, lien) des CVE nouvelles (ou, avec updated=True, modifiées) dans les lots postérieurs à since.
+
+    Le texte est le début du fichier, donc tronqué : on le lit par expressions régulières, pas en JSON.
+    """
     out: Dict[str, str] = {}
     marks = list(FETCH_RE.finditer(text))
     for i, m in enumerate(marks):
         if _ts(m.group(1)) <= since:
             break  # lots triés du plus récent au plus ancien
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-        seg = text[m.end():end]
-        new_part = seg.split('"updated"', 1)[0]  # seule la liste « new » nous intéresse
-        if '"new"' not in new_part:
-            continue
-        for cid, link in ENTRY_RE.findall(new_part.split('"new"', 1)[1]):
+        new_part, _, upd_part = text[m.end():end].partition('"updated"')
+        part = upd_part if updated else new_part.partition('"new"')[2]
+        for cid, link in ENTRY_RE.findall(part):
             out.setdefault(cid, link)
     return list(out.items())
 
 
-def _metric(cna: Dict) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+def _metric(container: Dict) -> Tuple[Optional[float], Optional[str], Optional[str]]:
     for key, ver in (("cvssV3_1", "3.1"), ("cvssV3_0", "3.0"), ("cvssV4_0", "4.0")):
-        for m in cna.get("metrics", []) or []:
+        for m in container.get("metrics", []) or []:
             if key in m and m[key].get("baseScore") is not None:
                 return float(m[key]["baseScore"]), ver, m[key].get("vectorString")
     return None, None, None
@@ -62,6 +70,13 @@ def parse_record(rec: Dict) -> Optional[CVE]:
     cna = (rec.get("containers") or {}).get("cna") or {}
     desc = next((d.get("value", "") for d in cna.get("descriptions", []) if d.get("lang", "").startswith("en")), "")
     cvss, ver, vector = _metric(cna)
+    scorer = "CNA" if cvss is not None else None
+    if cvss is None:  # score ajouté par la CISA (ADP « Vulnrichment ») avant que la NVD analyse la CVE
+        for adp in (rec.get("containers") or {}).get("adp", []) or []:
+            cvss, ver, vector = _metric(adp)
+            if cvss is not None:
+                scorer = "CISA"
+                break
     short = (meta.get("assignerShortName") or "").strip().lower()
     cwes = sorted({d["cweId"] for p in cna.get("problemTypes", []) for d in p.get("descriptions", []) if d.get("cweId")})
     affected = [f"{a.get('vendor', '')} {a.get('product', '')}".strip() for a in cna.get("affected", []) or []]
@@ -74,7 +89,7 @@ def parse_record(rec: Dict) -> Optional[CVE]:
         cvss=cvss,
         cvss_version=ver,
         cvss_vector=vector,
-        cvss_source="CNA" if cvss is not None else None,
+        cvss_source=scorer,
         # Domaine approximatif de l'éditeur (SolarWinds → solarwinds.com), pour les règles par CNA
         source=f"cna@{short}.com" if short else "",
         cwes=cwes,
@@ -83,18 +98,23 @@ def parse_record(rec: Dict) -> Optional[CVE]:
     )
 
 
+def fetch_record(session: requests.Session, link: str) -> Optional[CVE]:
+    try:
+        r = session.get(link, timeout=20)
+        r.raise_for_status()
+        return parse_record(json.loads(r.content))
+    except (requests.RequestException, ValueError, KeyError):
+        return None  # une fiche illisible ne bloque pas les autres
+
+
 def fetch_new(session: requests.Session, since: datetime) -> List[CVE]:
+    """CVE nouvelles et modifiées depuis since (fiches lues en parallèle)."""
     r = session.get(DELTA_LOG, headers={"Range": f"bytes=0-{HEAD_BYTES}"}, timeout=30)
     r.raise_for_status()
-    entries = parse_delta_head(r.content.decode("utf-8", "replace"), since)[:MAX_RECORDS]
-    out: List[CVE] = []
-    for cid, link in entries:
-        try:
-            rr = session.get(link, timeout=20)
-            rr.raise_for_status()
-            cve = parse_record(json.loads(rr.content))
-        except (requests.RequestException, ValueError, KeyError):
-            continue  # une fiche illisible ne bloque pas les autres
-        if cve:
-            out.append(cve)
-    return out
+    text = r.content.decode("utf-8", "replace")
+    new = parse_delta_head(text, since)[:MAX_NEW]
+    known = {cid for cid, _ in new}
+    upd = [e for e in parse_delta_head(text, since, updated=True) if e[0] not in known][:MAX_UPDATED]
+    with ThreadPoolExecutor(WORKERS) as pool:
+        cves = pool.map(lambda e: fetch_record(session, e[1]), new + upd)
+        return [c for c in cves if c]

@@ -487,14 +487,20 @@ class Bot:
         by_id: Dict[str, CVE] = {c.id: c for c in (fetched or []) if not c.rejected}
         stats["nvd"] = len(by_id)
 
-        # 3 bis. cve.org : CVE publiées par l'éditeur, pas encore reprises par la NVD (souvent des heures avant)
+        # 3 bis. cve.org, source de référence : les CVE dès leur publication par l'éditeur (~5 min),
+        # souvent des heures avant la NVD. La NVD complète (CPE précis, score NVD, CVE anciennes retouchées).
         last_org = self.state["last_cveorg_check"]
         org_since = now - since if since else (parse_iso(last_org) - CVEORG_OVERLAP if last_org else now - CVEORG_FIRST)
         org = self.guard("cve.org", fetch_cveorg, self.session, org_since)
         if org is not None:
             self.state["last_cveorg_check"] = iso(now)
             for c in org:
-                by_id.setdefault(c.id, c)  # la fiche NVD, plus riche (CPE), garde la priorité
+                n = by_id.get(c.id)
+                if n is None:
+                    by_id[c.id] = c
+                elif n.cvss is None and c.cvss is not None:
+                    # Fiche NVD pas encore analysée : on prend le score de l'éditeur ou de la CISA
+                    n.cvss, n.cvss_version, n.cvss_vector, n.cvss_source = c.cvss, c.cvss_version, c.cvss_vector, c.cvss_source
             stats["cveorg"] = len(org)
 
         for cid in sorted(new_kev)[:25]:

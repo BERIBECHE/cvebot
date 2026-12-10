@@ -3,7 +3,9 @@
 Bot qui surveille les nouvelles vulnérabilités (NVD, CISA KEV, EPSS, CERT-FR, avis Microsoft, Fortinet
 et Cisco) et t'alerte sur Telegram, en français,
 quand elles touchent les OS, équipements et logiciels de la supervision, de la sécurité et de l'admin
-système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt public, toutes les 5 min).
+système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt public, toutes les 2 min).
+**Source principale : cve.org** — une CVE y apparaît ~4 min après sa publication par l'éditeur, souvent
+plusieurs heures avant la NVD, qui sert de complément (CPE précis, scores NVD, EPSS).
 
 ## Ce que fait le bot
 
@@ -13,7 +15,7 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt publi
 | 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 %, **et** urgente : exploitable à distance sans compte, CVSS ≥ 9 ou EPSS ≥ 10 % | immédiat, silencieux ; à partir de 3 dans un même passage, **un seul message récapitulatif** |
 | 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis) | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
-| 📮 cve.org | les CVE dès leur publication par l'éditeur, **avant la NVD** (souvent plusieurs heures) ; mêmes règles que les CVE NVD, sans doublon quand la NVD les reprend | comme ci-dessus |
+| 📮 cve.org | **source principale** : les CVE dès leur publication par l'éditeur, **avant la NVD** (souvent plusieurs heures) ; les fiches modifiées sont relues (score ajouté par l'éditeur ou la CISA → réévaluation) ; mêmes règles que les CVE NVD, sans doublon quand la NVD les reprend | comme ci-dessus |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |
 | 🪟 Microsoft | les CVE Microsoft ne sont **pas** envoyées une par une depuis la NVD (digest) ; seuls comptent le bulletin MSRC — relu toutes les 30 min le jour de sa sortie — et ses **zero-day** (« Exploited: Yes » selon Microsoft) ; **synthèse Patch Tuesday** (chiffres, critiques par composant, CVSS ≥ 8.8) ; les services cloud corrigés par Microsoft sont écartés | 🔴 immédiat / synthèse silencieuse |
 | 🛡 Fortinet PSIRT | avis **exploité** (selon Fortinet ou la CISA) → 🔴, CVSS ≥ 7 → 🟠, sinon digest ; plus de 2 avis d'un coup → **un seul message** ; les CVE Fortinet de la NVD ne sont pas renvoyées en double | immédiat / digest |
@@ -96,7 +98,7 @@ de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tou
 
 Les crons GitHub sont « au mieux » : ils peuvent prendre 20 à 60 min de retard. Deux réglages gratuits :
 
-1. **Déclencheur externe** — sur <https://cron-job.org>, créer une tâche toutes les 5 min :
+1. **Déclencheur externe** — sur <https://cron-job.org>, créer une tâche toutes les 2 min (un passage dure ~35 s) :
    - URL : `https://api.github.com/repos/<compte>/cvebot/dispatches`, méthode **POST** ;
    - en-têtes : `Authorization: Bearer <PAT>`, `Accept: application/vnd.github+json` ;
    - corps : `{"event_type":"cve-watch"}`.

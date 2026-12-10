@@ -170,8 +170,12 @@ products:
     keywords: ["PRTG", "Paessler"]
   - name: SolarWinds
     category: Supervision
+    # Toute la gamme : Orion/NPM, SAM, NCM, Web Help Desk, Serv-U, Dameware, Access Rights Manager (ARM),
+    # Observability Self-Hosted, Patch Manager, Kiwi Syslog/CatTools, Database Performance Analyzer…
     cpe: ["solarwinds:*"]
-    keywords: ["SolarWinds"]
+    cna: ["solarwinds.com"]   # toute CVE publiée par SolarWinds, même sans « SolarWinds » dans le texte
+    keywords: ["SolarWinds", "Web Help Desk", "Serv-U", "Dameware", "Kiwi Syslog", "Kiwi CatTools",
+               "Orion Platform", "Access Rights Manager", "Database Performance Analyzer"]
   - name: WhatsUp Gold
     category: Supervision
     cpe: ["progress:whatsup_gold", "progress:whatsupgold", "ipswitch:whatsup_gold"]

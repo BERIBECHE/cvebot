@@ -57,6 +57,8 @@ class Product:
     category: str = "Divers"
     cpe: List[str] = field(default_factory=list)
     keywords: List[str] = field(default_factory=list)
+    # Domaines de l'éditeur comme CNA (ex. solarwinds.com) : toute CVE qu'il publie est pour ce produit
+    cna: List[str] = field(default_factory=list)
     # Seuils propres au produit (ex. noyau Linux, très bruyant) ; None = seuil global
     min_cvss_alert: Optional[float] = None
     min_cvss_digest: Optional[float] = None
@@ -87,6 +89,10 @@ class Product:
     def match_text(self, text: str) -> bool:
         return any(p.search(text) for p in self._patterns)
 
+    def match_cna(self, source: str) -> bool:
+        source = (source or "").lower()
+        return any(source.endswith("@" + d.lower()) or source.endswith("." + d.lower()) for d in self.cna)
+
     def match_subject(self, text: str) -> bool:
         """Mot-clé comme sujet de la description, pas simple mention (« … in its PostgreSQL backend »)."""
         zone = subject_zone(text)
@@ -101,7 +107,10 @@ class Product:
         return None
 
     def to_dict(self) -> Dict:
-        return {"name": self.name, "category": self.category, "cpe": self.cpe, "keywords": self.keywords}
+        d = {"name": self.name, "category": self.category, "cpe": self.cpe, "keywords": self.keywords}
+        if self.cna:
+            d["cna"] = self.cna
+        return d
 
     def thresholds(self, global_th: Dict) -> Dict:
         th = dict(global_th)
@@ -135,6 +144,7 @@ class Watchlist:
                 category=p.get("category", "Divers"),
                 cpe=p.get("cpe", []) or [],
                 keywords=p.get("keywords", []) or [],
+                cna=p.get("cna", []) or [],
                 min_cvss_alert=p.get("min_cvss_alert"),
                 min_cvss_digest=p.get("min_cvss_digest"),
                 skip_unscored=bool(p.get("skip_unscored", False)),
@@ -151,7 +161,7 @@ class Watchlist:
 
     def match(self, cve: CVE) -> List[Product]:
         """CPE en priorité ; mots-clés en complément (CVE pas encore analysées par NVD)."""
-        hits = [p for p in self.products if p.match_cpes(cve.cpes)]
+        hits = [p for p in self.products if p.match_cpes(cve.cpes) or p.match_cna(cve.source)]
         if hits or cve.cpes:
             # CVE analysée par NVD : ses CPE font foi (sinon « … in its PostgreSQL backend » suffirait)
             return hits

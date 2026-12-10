@@ -207,3 +207,21 @@ def test_fortinet_cna_high_not_sent_twice(tmp_path):
 ])
 def test_exploited_re(text, exploited):
     assert bool(main_mod.EXPLOITED_RE.search(text)) is exploited
+
+
+@pytest.mark.parametrize("desc,source,cpes", [
+    ("SolarWinds Web Help Desk is found to be affected by a SAML authentication bypass", "", []),
+    ("Serv-U is affected by a privilege escalation vulnerability", "", []),
+    ("A command injection vulnerability could lead to compromise of the host.", "psirt@solarwinds.com", []),
+    ("SAML bypass", "", [("solarwinds", "web_help_desk")]),
+])
+def test_all_solarwinds_products(tmp_path, desc, source, cpes):
+    b = _bot(tmp_path)
+    c = CVE(id="CVE-2026-10", description=desc, source=source, cpes=cpes)
+    assert "SolarWinds" in [p.name for p in b.watchlist.match(c)]
+
+
+def test_web_help_desk_keyword_is_specific(tmp_path):
+    b = _bot(tmp_path)
+    c = CVE(id="CVE-2026-11", description="The JS Help Desk plugin for WordPress is vulnerable to XSS")
+    assert "SolarWinds" not in [p.name for p in b.watchlist.match(c)]

@@ -25,6 +25,7 @@ def parse_iso(s: str) -> datetime:
 
 DEFAULTS: Dict[str, Any] = {
     "last_nvd_check": None,
+    "last_cveorg_check": None,
     "tg_offset": 0,
     "seen": {},             # cve_id -> {level, cvss, epss, kev, products, desc, ts}
     "kev_known": [],

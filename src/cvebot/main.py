@@ -41,6 +41,7 @@ from .matcher import Product, Watchlist, is_cloud_only
 from .models import CVE, Level
 from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
+from .sources.cveorg import fetch_new as fetch_cveorg
 from .sources.epss import fetch_epss
 from .sources.kev import fetch_kev
 from .sources.nvd import NVDClient
@@ -55,7 +56,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DEFAULT_CONFIG = os.path.join(ROOT, "config", "watchlist.yml")
 DEFAULT_STATE = os.path.join(ROOT, "state", "state.json")
 OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards du cron GitHub)
-FIRST_RUN_WINDOW = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
+FIRST_RUN_WINDOW = timedelta(hours=2)
+CVEORG_OVERLAP = timedelta(minutes=3)
+CVEORG_FIRST = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
 PATCH_TUESDAY_MIN = 10
 VENDOR_CNA = {"fortinet.com": "Fortinet", "cisco.com": "Cisco", "microsoft.com": "Microsoft"}
@@ -483,6 +486,16 @@ class Bot:
         nvd_ok = fetched is not None
         by_id: Dict[str, CVE] = {c.id: c for c in (fetched or []) if not c.rejected}
         stats["nvd"] = len(by_id)
+
+        # 3 bis. cve.org : CVE publiées par l'éditeur, pas encore reprises par la NVD (souvent des heures avant)
+        last_org = self.state["last_cveorg_check"]
+        org_since = now - since if since else (parse_iso(last_org) - CVEORG_OVERLAP if last_org else now - CVEORG_FIRST)
+        org = self.guard("cve.org", fetch_cveorg, self.session, org_since)
+        if org is not None:
+            self.state["last_cveorg_check"] = iso(now)
+            for c in org:
+                by_id.setdefault(c.id, c)  # la fiche NVD, plus riche (CPE), garde la priorité
+            stats["cveorg"] = len(org)
 
         for cid in sorted(new_kev)[:25]:
             if cid in by_id:

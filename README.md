@@ -13,6 +13,7 @@ système / réseau. Il tourne gratuitement sur **GitHub Actions** (dépôt publi
 | 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 %, **et** urgente : exploitable à distance sans compte, CVSS ≥ 9 ou EPSS ≥ 10 % | immédiat, silencieux ; à partir de 3 dans un même passage, **un seul message récapitulatif** |
 | 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis) | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
+| 📮 cve.org | les CVE dès leur publication par l'éditeur, **avant la NVD** (souvent plusieurs heures) ; mêmes règles que les CVE NVD, sans doublon quand la NVD les reprend | comme ci-dessus |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |
 | 🪟 Microsoft | les CVE Microsoft ne sont **pas** envoyées une par une depuis la NVD (digest) ; seuls comptent le bulletin MSRC — relu toutes les 30 min le jour de sa sortie — et ses **zero-day** (« Exploited: Yes » selon Microsoft) ; **synthèse Patch Tuesday** (chiffres, critiques par composant, CVSS ≥ 8.8) ; les services cloud corrigés par Microsoft sont écartés | 🔴 immédiat / synthèse silencieuse |
 | 🛡 Fortinet PSIRT | avis **exploité** (selon Fortinet ou la CISA) → 🔴, CVSS ≥ 7 → 🟠, sinon digest ; plus de 2 avis d'un coup → **un seul message** ; les CVE Fortinet de la NVD ne sont pas renvoyées en double | immédiat / digest |

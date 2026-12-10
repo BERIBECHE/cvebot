@@ -165,7 +165,8 @@ class Watchlist:
         if hits or cve.cpes:
             # CVE analysée par NVD : ses CPE font foi (sinon « … in its PostgreSQL backend » suffirait)
             return hits
-        return [p for p in self.products if p.match_subject(cve.description)]
+        return [p for p in self.products
+                if p.match_subject(cve.description) or any(p.match_subject(a) for a in cve.affected)]
 
     def match_text(self, text: str) -> List[Product]:
         return [p for p in self.products if p.match_text(text)]

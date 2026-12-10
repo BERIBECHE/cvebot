@@ -34,6 +34,7 @@ class CVE:
     cwes: List[str] = field(default_factory=list)
     cpes: List[Tuple[str, str]] = field(default_factory=list)  # (vendor, product)
     references: List[Dict] = field(default_factory=list)  # {"url":..., "tags":[...]}
+    affected: List[str] = field(default_factory=list)  # « éditeur produit » déclarés par le CNA (cve.org)
     epss: Optional[float] = None
     epss_percentile: Optional[float] = None
     kev: Optional[Dict] = None  # entrée du catalogue CISA KEV

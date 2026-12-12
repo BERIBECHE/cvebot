@@ -440,7 +440,7 @@ def format_certfr_alert(item: Dict) -> Tuple[str, Keyboard]:
 def format_source_error(source: str, error: str, recovered: bool = False) -> str:
     if recovered:
         return f"✅ La source <b>{escape(source)}</b> répond de nouveau."
-    return (f"⚠️ La source <b>{escape(source)}</b> ne répond pas. Je réessaie à chaque passage.\n"
+    return (f"⚠️ La source <b>{escape(source)}</b> ne répond plus depuis 30 min. Je réessaie à chaque passage.\n"
             f"<code>{escape(truncate(error, 250))}</code>")
 
 

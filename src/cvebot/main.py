@@ -68,6 +68,8 @@ EXPLOITED_RE = re.compile(
     r"|observed (?:\w+ ){0,4}exploit|actively exploited|has been exploited",
     re.IGNORECASE,
 )
+# Une source qui échoue n'est signalée qu'au-delà de ce délai : les microcoupures se résorbent seules
+SOURCE_ALERT_AFTER = timedelta(minutes=30)
 GAP_ALERT = timedelta(minutes=60)      # au-delà, on signale que GitHub a sauté des passages                 # au-delà : un message de synthèse plutôt que des alertes une à une
 
 
@@ -116,18 +118,22 @@ class Bot:
 
     # ---------- utilitaires ----------
     def guard(self, source: str, fn: Callable, *args):
-        """Exécute une collecte ; prévient UNE fois en cas de panne et au rétablissement."""
+        """Exécute une collecte ; ne prévient que d'une vraie panne (SOURCE_ALERT_AFTER), et de son rétablissement."""
         errors = self.state["source_errors"]
+        now = now_utc()
         try:
             result = fn(*args)
         except Exception as exc:
             log.error("%s : %s", source, exc)
-            if source not in errors:
-                errors[source] = iso(now_utc())
+            err = errors.get(source)
+            if not isinstance(err, dict):  # ancien format : simple date
+                err = errors[source] = {"since": err or iso(now), "notified": bool(err)}
+            if not err["notified"] and now - parse_iso(err["since"]) >= SOURCE_ALERT_AFTER:
+                err["notified"] = True
                 self.tg.send(format_source_error(source, str(exc)), silent=True)
             return None
-        if source in errors:
-            del errors[source]
+        err = errors.pop(source, None)
+        if err and (not isinstance(err, dict) or err.get("notified")):
             self.tg.send(format_source_error(source, "", recovered=True), silent=True)
         return result
 

@@ -140,12 +140,50 @@ def test_source_error_reported_once(bot, monkeypatch):
 
     monkeypatch.setattr(main_mod, "fetch_certfr", boom)
     run_with(bot, [], monkeypatch)
-    run_with(bot, [], monkeypatch)
-    assert bot.tg.messages == []  # déjà signalé au run précédent
+    assert bot.tg.messages == []  # microcoupure : pas de message tout de suite
     assert "CERT-FR" in bot.state["source_errors"]
+    # Panne qui dure plus de 30 min : un seul message
+    bot.state["source_errors"]["CERT-FR"]["since"] = "2026-01-01T00:00:00+00:00"
+    run_with(bot, [], monkeypatch)
+    assert len(bot.tg.messages) == 1 and "ne répond plus" in bot.tg.messages[0]["text"]
+    run_with(bot, [], monkeypatch)
+    assert bot.tg.messages == []  # déjà signalé
     monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
     run_with(bot, [], monkeypatch)
     assert "répond de nouveau" in bot.tg.messages[0]["text"]
+
+
+def test_short_outage_is_silent(bot, monkeypatch):
+    monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: (_ for _ in ()).throw(RuntimeError("reset")))
+    run_with(bot, [], monkeypatch)
+    monkeypatch.setattr(main_mod, "fetch_certfr", lambda s: [])
+    run_with(bot, [], monkeypatch)
+    assert bot.tg.messages == [] and not bot.state["source_errors"]  # ni panne, ni rétablissement
+
+
+def test_telegram_retries_connection_reset(monkeypatch):
+    import requests
+    from cvebot.telegram import TelegramClient
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": []}
+
+    class Sess:
+        def post(self, url, json=None, timeout=None):
+            calls.append(url)
+            if len(calls) < 3:
+                raise requests.ConnectionError("Connection reset by peer")
+            return Resp()
+
+    monkeypatch.setattr("cvebot.telegram.time.sleep", lambda s: None)
+    tg = TelegramClient("T", "42", session=Sess())
+    assert tg.get_updates(0) == []
+    assert len(calls) == 3
 
 
 def test_digest_escalation_on_epss(bot, monkeypatch):

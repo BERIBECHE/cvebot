@@ -25,7 +25,15 @@ class TelegramClient:
 
     def _call(self, method: str, payload: Dict) -> Dict:
         for attempt in range(5):
-            r = self.session.post(f"{self.base}/{method}", json=payload, timeout=40)
+            try:
+                r = self.session.post(f"{self.base}/{method}", json=payload, timeout=40)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                # Microcoupure réseau (« Connection reset by peer ») : on réessaie après une courte pause
+                if attempt == 4:
+                    raise RuntimeError(f"Telegram {method}: réseau indisponible ({type(exc).__name__})") from None
+                log.warning("Telegram %s : %s, nouvel essai", method, type(exc).__name__)
+                time.sleep(2 * (attempt + 1))
+                continue
             if r.status_code == 429:
                 wait = r.json().get("parameters", {}).get("retry_after", 5)
                 log.warning("Telegram 429, attente %ss", wait)

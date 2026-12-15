@@ -20,7 +20,7 @@ def escape(text: str) -> str:
 def attr(text: str) -> str:
     """Valeur d'attribut HTML (href)."""
     return html.escape(text or "", quote=True)
-from .models import CVE, Level
+from .models import CVE, Level, cve_url
 
 TG_LIMIT = 4096
 BUDGET = 3900  # marge sous la limite Telegram (les balises comptent)
@@ -379,7 +379,7 @@ def format_ms_zero_day(v, title: str, escalated: bool = False, month: str = "") 
     lines.append(hashtags(["microsoft", "zeroday", "critique"]))
     return "\n".join(lines), [[
         {"text": "📄 Guide Microsoft", "url": v.url},
-        {"text": "🔍 Détails", "url": f"https://nvd.nist.gov/vuln/detail/{v.cve}"},
+        {"text": "🔍 Détails", "url": cve_url(v.cve)},
     ], action_row(v.cve)]
 
 
@@ -447,7 +447,7 @@ def format_source_error(source: str, error: str, recovered: bool = False) -> str
 # ---------------------------------------------------------------- digest
 def top_line(i: int, item: Dict) -> str:
     emoji = {3: "🔴", 2: "🟠"}.get(item.get("level", 2), "🟡")
-    url = item.get("link") or f"https://nvd.nist.gov/vuln/detail/{item['id']}"
+    url = item.get("link") or cve_url(item['id'])
     label = item.get("label") or " / ".join(item.get("products") or []) or item["id"]
     impact = item.get("impact") or classify(item.get("desc", ""))[2]
     title = f"{label} — {impact}"
@@ -464,7 +464,7 @@ def top_line(i: int, item: Dict) -> str:
 def night_line(p: Dict) -> str:
     if p.get("type") == "vendor":
         return f"🟠 {escape(p['vendor'])} : <a href=\"{attr(p['link'])}\">{escape(truncate(p['title'], 90))}</a>"
-    url = f"https://nvd.nist.gov/vuln/detail/{p['id']}"
+    url = cve_url(p['id'])
     label = p.get("label") or " / ".join(p.get("products") or []) or p["id"]
     impact = p.get("impact") or classify(p.get("desc", ""))[2]
     score = f" {p['cvss']:.1f}" if p.get("cvss") is not None else ""
@@ -522,7 +522,7 @@ def format_digest(
                 desc = clean_desc(c.get("desc", ""))
                 what = c.get("impact") or classify(desc)[2]
                 folded.append(
-                    f"  {score} <a href=\"https://nvd.nist.gov/vuln/detail/{attr(c['id'])}\">{escape(what)}</a>"
+                    f"  {score} <a href=\"{attr(cve_url(c['id']))}\">{escape(what)}</a>"
                     f" — {escape(truncate(desc, 70))}"
                 )
             if len(items) > shown:

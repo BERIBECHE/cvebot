@@ -19,6 +19,11 @@ class Level(IntEnum):
         return {1: "MOYENNE", 2: "HAUTE", 3: "CRITIQUE"}[int(self)]
 
 
+def cve_url(cve_id: str) -> str:
+    """Fiche cve.org : disponible dès la publication par l'éditeur, contrairement à la NVD."""
+    return f"https://www.cve.org/CVERecord?id={cve_id}"
+
+
 @dataclass
 class CVE:
     id: str
@@ -46,4 +51,4 @@ class CVE:
 
     @property
     def nvd_url(self) -> str:
-        return f"https://nvd.nist.gov/vuln/detail/{self.id}"
+        return cve_url(self.id)  # nom historique : la fiche de référence est celle de cve.org

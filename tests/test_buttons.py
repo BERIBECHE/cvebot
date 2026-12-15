@@ -8,7 +8,7 @@ from cvebot.state import State, iso, now_utc
 
 from test_run import bot  # noqa: F401  (fixture)
 
-URL_ROW = [{"text": "🔍 Détails", "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1234"}]
+URL_ROW = [{"text": "🔍 Détails", "url": "https://www.cve.org/CVERecord?id=CVE-2026-1234"}]
 
 
 def tap(bot, data, chat="42", markup=None):
@@ -132,3 +132,8 @@ def test_unwatch_in_reply_to_old_alert(bot):  # noqa: F811
     assert bot.watchlist.find("Veeam") is None
     reply(bot, "/unwatch", "bonjour")
     assert "Je ne retrouve pas" in bot.tg.messages[-1]["text"]
+
+
+def test_details_link_is_cve_org():
+    kb = cve_keyboard(CVE(id="CVE-2026-1234"))
+    assert {"text": "🔍 Détails", "url": "https://www.cve.org/CVERecord?id=CVE-2026-1234"} in kb[0]

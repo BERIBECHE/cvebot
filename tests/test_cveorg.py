@@ -38,7 +38,7 @@ def test_parse_record():
 def test_web_help_desk_alert_before_nvd(bot, monkeypatch):  # noqa: F811
     c = parse_record(json.loads(load("cveorg_CVE-2026-28333.json")))
     c.published = main_mod.iso(main_mod.now_utc())
-    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: [c])
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: ([c], None))
     bot.nvd = FakeNVD([])  # la NVD ne l'a pas encore
     stats = bot.run()
     assert stats["alerts"] == 1 and stats["cveorg"] == 1
@@ -73,11 +73,37 @@ def test_unscored_then_scored_by_cisa_escalates(bot, monkeypatch):  # noqa: F811
     rec["containers"]["cna"]["metrics"] = []
     c = parse_record(rec)
     c.published = main_mod.iso(main_mod.now_utc())
-    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: [c])
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: ([c], None))
     bot.nvd = FakeNVD([])
     assert bot.run()["alerts"] == 0  # pas encore de score : digest
     assert bot.state["seen"]["CVE-2026-28333"]["level"] == 1
     c2 = parse_record(json.loads(load("cveorg_CVE-2026-28333.json")))  # fiche mise à jour, score 9.9
     c2.published = c.published
-    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: [c2])
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: ([c2], None))
     assert bot.run()["alerts"] == 1
+
+
+def test_late_batch_is_not_skipped(bot, monkeypatch):  # noqa: F811
+    """Un lot qui apparaît en retard (cache GitHub) est lu au passage suivant : on reprend après le dernier lot lu."""
+    seen_since = []
+
+    def fake(s, since):
+        seen_since.append(since)
+        return [], "2026-12-15T20:30:04.670Z"
+
+    monkeypatch.setattr(main_mod, "fetch_cveorg", fake)
+    bot.nvd = FakeNVD([])
+    bot.run()
+    bot.run()
+    assert bot.state["cveorg_mark"] == "2026-12-15T20:30:04.670Z"
+    assert seen_since[-1] == main_mod.parse_iso("2026-12-15T20:30:04.670Z")  # pas l'heure du passage
+
+
+def test_old_cve_found_late_goes_to_digest(bot, monkeypatch):  # noqa: F811
+    c = parse_record(json.loads(load("cveorg_CVE-2026-28333.json")))
+    from datetime import timedelta
+    c.published = main_mod.iso(main_mod.now_utc() - timedelta(days=5))  # publiée il y a des jours, repérée maintenant
+    monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: ([c], None))
+    bot.nvd = FakeNVD([])
+    assert bot.run()["alerts"] == 0
+    assert bot.state["seen"]["CVE-2026-28333"]["level"] == 1

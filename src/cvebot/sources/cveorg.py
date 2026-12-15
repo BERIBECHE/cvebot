@@ -10,6 +10,12 @@ complète ensuite la fiche (CPE, EPSS) et le dédoublonnage évite une seconde a
 
 deltaLog.json liste les CVE nouvelles ou modifiées, du plus récent au plus ancien ; il pèse ~30 Mo,
 on n'en lit donc que le début (requête HTTP Range).
+
+Deux pièges évités :
+- raw.githubusercontent.com sert « main » depuis un cache de ~5 min : on lit le fichier au commit exact
+  (SHA demandé à l'API GitHub), toujours à jour ;
+- on reprend après le dernier lot *lu* (sa fetchTime), pas après l'heure du passage : un lot publié en
+  retard n'est jamais sauté.
 """
 from __future__ import annotations
 
@@ -19,11 +25,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+import os
+
 import requests
 
 from ..models import CVE
 
-DELTA_LOG = "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/deltaLog.json"
+RAW = "https://raw.githubusercontent.com/CVEProject/cvelistV5/{ref}/cves/deltaLog.json"
+HEAD_API = "https://api.github.com/repos/CVEProject/cvelistV5/commits/main"
 HEAD_BYTES = 600_000  # ~ les 80 derniers lots (≈ 12 h), largement de quoi couvrir un trou de passages
 MAX_NEW = 200         # garde-fous par passage (les nouvelles d'abord)
 MAX_UPDATED = 80
@@ -98,6 +107,26 @@ def parse_record(rec: Dict) -> Optional[CVE]:
     )
 
 
+def latest_sha(session: requests.Session) -> Optional[str]:
+    """SHA du dernier commit de cvelistV5 (le jeton GitHub du workflow relève la limite d'appels)."""
+    headers = {"Accept": "application/vnd.github.sha"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        r = session.get(HEAD_API, headers=headers, timeout=15)
+        r.raise_for_status()
+        sha = r.text.strip()
+        return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+    except requests.RequestException:
+        return None  # repli sur « main » (cache de quelques minutes)
+
+
+def newest_fetch_time(text: str) -> Optional[str]:
+    m = FETCH_RE.search(text)
+    return m.group(1) if m else None
+
+
 def fetch_record(session: requests.Session, link: str) -> Optional[CVE]:
     try:
         r = session.get(link, timeout=20)
@@ -107,14 +136,19 @@ def fetch_record(session: requests.Session, link: str) -> Optional[CVE]:
         return None  # une fiche illisible ne bloque pas les autres
 
 
-def fetch_new(session: requests.Session, since: datetime) -> List[CVE]:
-    """CVE nouvelles et modifiées depuis since (fiches lues en parallèle)."""
-    r = session.get(DELTA_LOG, headers={"Range": f"bytes=0-{HEAD_BYTES}"}, timeout=30)
+def fetch_new(session: requests.Session, since: datetime) -> Tuple[List[CVE], Optional[str]]:
+    """CVE nouvelles et modifiées dans les lots postérieurs à since, et fetchTime du lot le plus récent lu."""
+    sha = latest_sha(session)
+    ref = sha or "main"
+    r = session.get(RAW.format(ref=ref), headers={"Range": f"bytes=0-{HEAD_BYTES}"}, timeout=30)
     r.raise_for_status()
     text = r.content.decode("utf-8", "replace")
     new = parse_delta_head(text, since)[:MAX_NEW]
     known = {cid for cid, _ in new}
     upd = [e for e in parse_delta_head(text, since, updated=True) if e[0] not in known][:MAX_UPDATED]
+    if sha:  # fiches au même commit : pas de version périmée servie par le cache
+        new = [(cid, link.replace("/cvelistV5/main/", f"/cvelistV5/{sha}/")) for cid, link in new]
+        upd = [(cid, link.replace("/cvelistV5/main/", f"/cvelistV5/{sha}/")) for cid, link in upd]
     with ThreadPoolExecutor(WORKERS) as pool:
-        cves = pool.map(lambda e: fetch_record(session, e[1]), new + upd)
-        return [c for c in cves if c]
+        cves = [c for c in pool.map(lambda e: fetch_record(session, e[1]), new + upd) if c]
+    return cves, newest_fetch_time(text)

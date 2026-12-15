@@ -57,8 +57,8 @@ DEFAULT_CONFIG = os.path.join(ROOT, "config", "watchlist.yml")
 DEFAULT_STATE = os.path.join(ROOT, "state", "state.json")
 OVERLAP = timedelta(minutes=15)        # recouvrement des fenêtres NVD (retards du cron GitHub)
 FIRST_RUN_WINDOW = timedelta(hours=2)
-CVEORG_OVERLAP = timedelta(minutes=3)
-CVEORG_FIRST = timedelta(hours=2)  # premier lancement : on ne remonte pas tout l'historique
+CVEORG_FIRST = timedelta(hours=2)
+LATE_NEWS = timedelta(hours=48)        # CVE « ancienne » repérée tard : digest plutôt qu'alerte  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
 PATCH_TUESDAY_MIN = 10
 VENDOR_CNA = {"fortinet.com": "Fortinet", "cisco.com": "Cisco", "microsoft.com": "Microsoft"}
@@ -175,6 +175,13 @@ class Bot:
         if self.state.is_muted(cve.id):
             return True
         return bool(products) and all(self.state.is_muted(p.name) for p in products)
+
+    @staticmethod
+    def published_before(cve: CVE, limit) -> bool:
+        try:
+            return bool(cve.published) and parse_iso(cve.published) < limit
+        except ValueError:
+            return False
 
     def is_recent(self, cve: CVE, now) -> bool:
         if not cve.published:
@@ -495,10 +502,14 @@ class Bot:
 
         # 3 bis. cve.org, source de référence : les CVE dès leur publication par l'éditeur (~5 min),
         # souvent des heures avant la NVD. La NVD complète (CPE précis, score NVD, CVE anciennes retouchées).
-        last_org = self.state["last_cveorg_check"]
-        org_since = now - since if since else (parse_iso(last_org) - CVEORG_OVERLAP if last_org else now - CVEORG_FIRST)
-        org = self.guard("cve.org", fetch_cveorg, self.session, org_since)
-        if org is not None:
+        mark = self.state["cveorg_mark"]  # fetchTime du dernier lot cve.org lu
+        org_since = now - since if since else (parse_iso(mark) if mark else now - CVEORG_FIRST)
+        res = self.guard("cve.org", fetch_cveorg, self.session, org_since)
+        org = None
+        if res is not None:
+            org, newest = res
+            if newest and (not mark or parse_iso(newest) > parse_iso(mark)):
+                self.state["cveorg_mark"] = newest
             self.state["last_cveorg_check"] = iso(now)
             for c in org:
                 n = by_id.get(c.id)
@@ -544,6 +555,10 @@ class Bot:
             if self.is_muted(c, products):
                 continue
             prev = self.state["seen"].get(c.id)
+            if level == Level.HIGH and prev is None and not c.kev and self.published_before(c, now - LATE_NEWS):
+                # CVE publiée il y a plusieurs jours et repérée seulement maintenant (CPE ajouté après coup
+                # par la NVD) : ce n'est plus une nouvelle, elle va au digest
+                level = Level.MEDIUM
             # Une entrée dans KEV est toujours signalée, même si la CVE était déjà critique
             newly_exploited = fresh_kev and prev is not None and not prev.get("kev")
             if prev and prev["level"] >= level and not newly_exploited:

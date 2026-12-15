@@ -113,7 +113,8 @@ def test_microsoft_patch_tuesday_and_zero_day(bot, monkeypatch):
     run(bot, monkeypatch)
     assert bot.tg.messages == []  # initialisation
 
-    dec = nov + [{"ID": "2026-Dec", "InitialReleaseDate": "2026-12-08", "CurrentReleaseDate": "b", "CvrfUrl": "u2"}]
+    today = main_mod.now_utc().strftime("%Y-%m-%dT08:00:00Z")  # bulletin du jour (un ancien est ignoré)
+    dec = nov + [{"ID": "2026-Dec", "InitialReleaseDate": today, "CurrentReleaseDate": "b", "CvrfUrl": "u2"}]
     vulns = [ms_raw(f"CVE-2026-90{i:02d}") for i in range(20)]
     vulns += [ms_raw("CVE-2026-9100", severity="Critical", score=9.8), ms_raw("CVE-2026-9101", exploited=True),
               ms_raw("CVE-2026-9102", severity="Critical", score=10.0, action="No")]  # cloud : exclue

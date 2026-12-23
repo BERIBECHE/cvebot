@@ -7,14 +7,17 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .knowledge import check_version, priority, shield
+
 # (clé, emoji, libellé, CWE, motif dans la description anglaise) — par ordre de gravité
 IMPACTS: List[Tuple[str, str, str, set, str]] = [
     ("rce", "💥", "exécution de code", {"CWE-94", "CWE-95", "CWE-502", "CWE-1336"},
      r"remote code execution|arbitrary code|execute (arbitrary )?(code|commands)|code execution|\brce\b"),
-    ("auth", "🔓", "contournement d'authentification", {"CWE-287", "CWE-288", "CWE-290", "CWE-306", "CWE-1390"},
+    ("auth", "🔓", "contournement d'authentification", {"CWE-287", "CWE-288", "CWE-290", "CWE-306", "CWE-1390", "CWE-640", "CWE-940"},
      r"authentication bypass|bypass(es|ing)? (the )?authentication|without authentication|improper authentication"),
-    ("cmd", "💉", "injection de commandes", {"CWE-77", "CWE-78"}, r"command injection|os command"),
+    ("cmd", "💉", "injection de commandes", {"CWE-77", "CWE-78", "CWE-88"}, r"command injection|os command|argument injection"),
     ("sqli", "💉", "injection SQL", {"CWE-89"}, r"sql injection"),
+    ("query", "💉", "injection de requête", {"CWE-943", "CWE-90", "CWE-74"}, r"query injection|nosql injection|ldap injection"),
     ("privesc", "⬆️", "élévation de privilèges", {"CWE-269", "CWE-250", "CWE-266", "CWE-274", "CWE-426", "CWE-427"},
      r"elevation of privilege|privilege escalation|escalate (privileges|to root)|elevate privileges|gain (root|elevated|administrat)"),
     ("ssrf", "🕳", "requêtes côté serveur (SSRF)", {"CWE-918"}, r"server-side request forgery|\bssrf\b"),
@@ -24,14 +27,14 @@ IMPACTS: List[Tuple[str, str, str, set, str]] = [
      r"buffer overflow|use[- ]after[- ]free|out[- ]of[- ]bounds|memory corruption|double free|heap overflow"),
     ("info", "📤", "fuite d'informations", {"CWE-200", "CWE-209", "CWE-532", "CWE-312", "CWE-319", "CWE-359"},
      r"information disclosure|sensitive information|disclose|leak|exposure of"),
-    ("dos", "🛑", "déni de service", {"CWE-400", "CWE-770", "CWE-835", "CWE-674", "CWE-476", "CWE-617"},
-     r"denial of service|\bdos\b|crash|resource exhaustion|infinite loop"),
+    ("dos", "🛑", "déni de service", {"CWE-400", "CWE-770", "CWE-835", "CWE-674", "CWE-476", "CWE-617", "CWE-401", "CWE-409"},
+     r"denial of service|deny service|\bdos\b|crash|resource exhaustion|infinite loop"),
     ("xss", "🧩", "script intersite (XSS)", {"CWE-79", "CWE-80"}, r"cross[- ]site scripting|\bxss\b"),
     ("csrf", "🎯", "requête forgée (CSRF)", {"CWE-352"}, r"cross[- ]site request forgery|\bcsrf\b"),
     ("tls", "🔐", "certificat accepté à tort", {"CWE-295", "CWE-296", "CWE-297", "CWE-599"},
-     r"certificate (validation|verification)|accept a certificate|invalid certificate"),
+     r"certificate (validation|verification)|hostname verification|accept a certificate|invalid certificate"),
     ("spoof", "🎭", "usurpation", set(), r"spoofing"),
-    ("bypass", "🚧", "contournement de sécurité", {"CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-639"},
+    ("bypass", "🚧", "contournement de sécurité", {"CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-639", "CWE-732", "CWE-648", "CWE-178"},
      r"security feature bypass|bypass|unauthori[sz]ed access|improper access control|missing authorization"),
 ]
 DEFAULT_IMPACT = ("vuln", "⚠️", "vulnérabilité")
@@ -77,6 +80,9 @@ class Insight:
     action: str = ""
     fixed_versions: List[str] = field(default_factory=list)
     exploit_public: bool = False
+    priority: str = ""      # quand corriger, et pourquoi
+    shield: str = ""        # protection utile en attendant le correctif
+    check: str = ""         # comment lire sa version (HTML)
     tags: List[str] = field(default_factory=list)
 
     @property
@@ -243,6 +249,8 @@ def declared_product(affected: Sequence[str]) -> str:
     half = len(words) // 2
     if len(words) % 2 == 0 and [w.lower() for w in words[:half]] == [w.lower() for w in words[half:]]:
         words = words[half:]  # « Centreon Centreon »
+    if len(words) > 1 and words[0].lower() == words[1].lower():
+        words = words[1:]  # « Microsoft Microsoft SharePoint »
     name = " ".join(words)
     return name if len(name) <= 45 else ""
 
@@ -293,6 +301,8 @@ def build(
         action = kev_action(cve.kev)
     elif fixed:
         action = f"mettre à jour vers {', '.join(fixed)} ou plus récent" + (" (selon ta branche)" if len(fixed) > 1 and not find_fixed_versions(desc_en) else "")
+    elif len(cve.ranges) == 1 and cve.ranges[0][3]:
+        action = f"installer une version plus récente que {cve.ranges[0][2]}"
     elif tagged_ref:
         action = "appliquer le correctif de l'éditeur (bouton ci-dessous)"
     elif resolved:
@@ -301,10 +311,9 @@ def build(
         action = "consulter l'avis de l'éditeur (Détails) et corriger dès que possible"
     else:
         action = "pas encore de correctif référencé : surveiller l'éditeur"
-    if remote_unauth and not fixed and not cve.kev:
-        action += " ; en attendant, limiter l'exposition réseau"
     action = action[0].upper() + action[1:]
 
+    family = products[0].name if products else ("Microsoft Windows" if "windows" in lab.lower() else "")
     tags = [product_tag(tag)]
     if level_word:
         tags.append(slug(level_word))
@@ -315,5 +324,6 @@ def build(
     return Insight(
         label=lab, impact_key=key, impact=impact, impact_emoji=emoji, remote=remote, remote_unauth=remote_unauth,
         access=access_words(cve.cvss_vector), risk=risk_bar(cve.cvss), exploited=exploited,
-        exploitation=exploitation, action=action, fixed_versions=fixed, exploit_public=exploit_public, tags=tags,
+        exploitation=exploitation, action=action, priority=priority(cve, exploited, exploit_public, v),
+        shield=shield(family, lab, key, v, exploited), check=check_version(family, lab), fixed_versions=fixed, exploit_public=exploit_public, tags=tags,
     )

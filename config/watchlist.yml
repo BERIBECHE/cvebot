@@ -20,13 +20,6 @@ thresholds:
   # false = toutes les HAUTES tout de suite (ancien comportement).
   immediate_only_if_exposed: true
 
-# Analyses et réponses de Claude Opus 5.6 (actives seulement si le secret ANTHROPIC_API_KEY existe).
-ai:
-  enabled: true
-  auto_critical: true      # complète chaque alerte 🔴 ; les 🟠 ont un bouton « 🧠 Analyse détaillée »
-  monthly_budget_usd: 5    # au-delà, plus d'appel jusqu'au mois suivant (dépense estimée par le bot)
-  max_calls_per_day: 40
-
 # Digest du matin : envoyé par le premier passage du bot après cette heure (une fois par jour).
 digest:
   time: "07:00"

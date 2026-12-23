@@ -70,23 +70,21 @@ traduites avec **DeepL** si le secret `DEEPL_API_KEY` est défini :
 Les traductions sont mises en cache (un texte n'est jamais traduit deux fois) et le bot repasse en anglais
 de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tout fonctionne, en anglais.
 
-### Analyses par Claude Opus 5.6 (facultatif)
+### Aide à la décision
 
-Avec le secret `ANTHROPIC_API_KEY`, le bot :
+Chaque alerte donne une **priorité** motivée, une protection **en attendant** le correctif quand il y en a une utile,
+et comment **vérifier sa version** (bloc replié). Ce sont des règles écrites dans `src/cvebot/knowledge.py`,
+par produit et par type de faille : gratuites, sans service externe.
 
-- complète chaque alerte 🔴 : résumé en clair, priorité motivée, protection en attendant, comment vérifier.
-  L'alerte part toujours **d'abord** ; le message est complété en fin de passage, sans nouvelle notification ;
-- ajoute un bouton **🧠 Analyse détaillée** sous les autres alertes ;
-- répond aux **questions libres** (message direct, réponse à une alerte ou `/ask`), avec recherche web et sources ;
-- ouvre le digest par l'essentiel de la journée en quelques phrases.
+### Messages libres
 
-Mise en route : créer une clé sur <https://platform.claude.com>, puis `gh secret set ANTHROPIC_API_KEY -R <compte>/cvebot`.
-L'API est facturée à part d'un abonnement Claude. Le bot s'arrête à `monthly_budget_usd` (5 $ par défaut, bloc `ai:` de
-`config/watchlist.yml`) ; `/status` affiche la dépense estimée. Fixer aussi une limite dans la Console.
+Écris au bot sans commande, ou réponds à une alerte :
 
-Si les filtres de sécurité du modèle refusent une demande, l'API la confie à un autre modèle Claude (`fallbacks`).
-Opus 5.6 impose une conservation des données de 30 jours chez Anthropic. Les questions et réponses ne sont jamais écrites
-dans l'état (branche publique) ni dans les logs. Sans clé, tout le reste fonctionne à l'identique.
+- `Web Help Desk 2026.2` : cette version est-elle touchée par les failles récentes ? (plages déclarées sur cve.org)
+- `2026.2` en réponse à une alerte : même question pour cette CVE ;
+- `Zabbix` : les alertes récentes du produit ; `CVE-2026-28333` : la fiche ; `quoi traiter ?` : les priorités.
+
+Les versions que tu écris ne sont ni enregistrées ni journalisées (l'état du bot est sur une branche publique).
 
 ### Bilan de la semaine
 
@@ -164,7 +162,6 @@ sur GitHub Actions, le tap est pris en compte au passage suivant (quelques minut
 | `/mute <produit\|éditeur\|CVE> [12h\|7d\|2w]` / `/unmute` | mettre en sourdine (éditeurs : `microsoft`, `fortinet`, `cisco`) |
 | `/threshold <cvss>` / `/threshold reset` | seuil d'alerte immédiate |
 | `/bilan` | bilan des 7 derniers jours, en image |
-| `/ask <question>` (ou message libre) | question à Claude (clé API requise) |
 | `/status` | dernière exécution, compteurs, sources en erreur |
 
 Sur GitHub Actions le bot n'est pas actif en permanence : les commandes sont lues au passage suivant,

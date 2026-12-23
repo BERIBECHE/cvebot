@@ -51,10 +51,8 @@ class TelegramClient:
         raise RuntimeError(f"Telegram {method}: échecs répétés")
 
     def send(self, text: str, keyboard: Keyboard = None, silent: bool = False, chat_id: Optional[str] = None,
-             reply_to: Optional[int] = None) -> Optional[int]:
-        """Envoie un message ; renvoie son identifiant (pour le compléter ensuite avec edit_text)."""
+             reply_to: Optional[int] = None) -> None:
         chunks = split_message(text)
-        message_id = None
         for i, chunk in enumerate(chunks):
             payload: Dict = {
                 "chat_id": chat_id or self.chat_id,
@@ -74,7 +72,7 @@ class TelegramClient:
                     print("  boutons:", json.dumps([[b["text"] for b in row] for row in keyboard], ensure_ascii=False))
             else:
                 try:
-                    sent = self._call("sendMessage", payload)
+                    self._call("sendMessage", payload)
                 except RuntimeError as exc:
                     if "parse entities" not in str(exc) and "unsupported" not in str(exc).lower():
                         raise
@@ -82,25 +80,9 @@ class TelegramClient:
                     log.warning("HTML refusé par Telegram, envoi en texte brut : %s", exc)
                     payload["text"] = html.unescape(re.sub(r"<[^>]+>", "", chunk))
                     payload.pop("parse_mode", None)
-                    sent = self._call("sendMessage", payload)
-                message_id = (sent.get("result") or {}).get("message_id")
+                    self._call("sendMessage", payload)
                 time.sleep(1.1)  # limite ~1 msg/s par chat
             self.sent += 1
-        return message_id
-
-    def edit_text(self, message_id: int, text: str, keyboard: Keyboard = None) -> None:
-        """Complète un message déjà envoyé (sans nouvelle notification)."""
-        if self.dry_run:
-            print("─" * 60 + f"\n[message {message_id} complété] {text}")
-            return
-        try:
-            self._call("editMessageText", {
-                "chat_id": self.chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML",
-                "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": keyboard or []},
-            })
-        except RuntimeError as exc:
-            if "not modified" not in str(exc):
-                raise
 
     def send_photo(self, png: bytes, caption: str, silent: bool = True) -> None:
         if self.dry_run:

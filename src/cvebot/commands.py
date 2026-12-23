@@ -7,8 +7,9 @@ from datetime import timedelta
 from html import escape
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional
 
-from .formatter import (MUTE_DAYS, ai_row, without_ai_row, format_cve, format_cvss, replace_action_row, replace_watch_row, status_row, truncate,
+from .formatter import (MUTE_DAYS, format_cve, format_cvss, replace_action_row, replace_watch_row, status_row, truncate,
                         is_watch_row, unwatch_row, unwatch_rows, unwatched_row)
+from .answers import EXAMPLES, answer
 from .insights import build as build_insight
 from .matcher import norm, product_from_term
 from .models import Level
@@ -35,7 +36,6 @@ COMMANDS = [
     {"command": "unmute", "description": "Retirer une sourdine"},
     {"command": "threshold", "description": "Seuil CVSS d'alerte : /threshold 8"},
     {"command": "bilan", "description": "Bilan des 7 derniers jours, en image"},
-    {"command": "ask", "description": "Poser une question à Claude : /ask, ou écrire directement"},
     {"command": "status", "description": "État du bot et des sources"},
     {"command": "help", "description": "Aide"},
 ]
@@ -46,8 +46,7 @@ HELP = "🤖 <b>Bot de veille CVE</b>\n\n" + "\n".join(
     "\n\nSous chaque alerte : <b>✅ Traité</b> (sort du Top 3 du digest) ou <b>🔕 Sourdine 7 j</b>, et <b>🗑 Ne plus suivre</b>"
     " le produit (comme /unwatch) ; un tap sur le bouton affiché ensuite annule."
     "\n<i>Hébergé sur GitHub Actions : commandes et boutons pris en compte sous 2 à 3 min.</i>"
-    "\n\n🧠 <b>Questions libres</b> : écris au bot comme à un collègue, ou réponds à une alerte"
-    " (« on est en 2026.2, on est touchés ? », « qu'est-ce que je traite en premier cette semaine ? »)."
+    f"\n\n{EXAMPLES}"
 )
 
 
@@ -116,13 +115,10 @@ def cmd_cve(bot: "Bot", arg: str) -> None:
     if not cve:
         bot.tg.send(f"{escape(arg)} introuvable (NVD et cve.org).")
         return
-    products = bot.watchlist.match(cve)
+    products = bot.products_of(cve)
     level = bot.level_for(cve, products) or Level.MEDIUM
     bot.translate_cves([cve], 500)
-    known = bot.analyst.cached(cve.id)
-    text, kb = format_cve(cve, level, build_insight(cve, products), ai=known)
-    if bot.analyst.on and not known:
-        kb = kb + [ai_row(cve.id)]
+    text, kb = format_cve(cve, level, build_insight(cve, products))
     if not products:
         text += "\n\n<i>Hors watchlist.</i>"
     bot.tg.send(text, kb)
@@ -157,20 +153,6 @@ def cmd_digest(bot: "Bot", arg: str) -> None:
 
 def cmd_bilan(bot: "Bot", arg: str) -> None:
     bot.send_bilan()
-
-
-NO_AI = ("🧠 Les questions libres demandent une clé API Claude (secret GitHub <code>ANTHROPIC_API_KEY</code>)."
-         " Les commandes, elles, fonctionnent sans : /help")
-
-
-def queue_question(bot: "Bot", text: str, replied: str = "", message_id: Optional[int] = None) -> str:
-    """La réponse part en fin de passage : une question ne retarde jamais une alerte."""
-    if not text.strip():
-        return "Usage : /ask &lt;question&gt;, ou écris directement ta question."
-    if not bot.analyst.on:
-        return NO_AI
-    bot.ai_requests.append({"kind": "ask", "text": text.strip(), "replied": replied, "message_id": message_id})
-    return ""
 
 
 def cmd_mute(bot: "Bot", arg: str) -> str:
@@ -253,12 +235,6 @@ def cmd_status(bot: "Bot", arg: str) -> str:
         lines.append(f"🇫🇷 Traduction DeepL active ({len(st['translations'])} textes en cache)")
     else:
         lines.append("Traduction : désactivée (secret DEEPL_API_KEY absent ou quota atteint)")
-    if bot.analyst.on:
-        ai = st["ai"]
-        lines.append(f"🧠 Claude Opus 5.6 actif : {ai['month_calls']} appels ce mois-ci, environ {ai['cost']:.2f} $"
-                     f" sur {bot.analyst.monthly_budget:g} $")
-    else:
-        lines.append("🧠 Claude : désactivé (secret ANTHROPIC_API_KEY absent)")
     if st["source_errors"]:
         lines.append("⚠️ Sources en erreur : " + ", ".join(st["source_errors"]))
     else:
@@ -309,17 +285,15 @@ def unwatch_from_reply(bot: "Bot", replied: str) -> str:
 def handle_text(bot: "Bot", text: str, replied: str = "", message_id: Optional[int] = None) -> None:
     text = text.strip()
     if not text.startswith("/"):
-        reply = queue_question(bot, text, replied, message_id)
-        if reply:
-            bot.tg.send(reply, silent=True)
+        try:
+            reply = answer(bot, text, replied)
+        except Exception as exc:  # jamais le texte de la question dans les logs (dépôt public)
+            log.error("question libre : %s", type(exc).__name__)
+            reply = "❌ Je n'ai pas réussi à répondre, réessaie dans quelques minutes."
+        bot.tg.send(reply, silent=True, reply_to=message_id)
         return
     head, _, arg = text.partition(" ")
     name = head[1:].split("@")[0].lower()
-    if name == "ask":
-        reply = queue_question(bot, arg, replied, message_id)
-        if reply:
-            bot.tg.send(reply, silent=True)
-        return
     if name == "unwatch" and not arg.strip() and replied:
         bot.tg.send(unwatch_from_reply(bot, replied))
         return
@@ -352,14 +326,6 @@ def handle_callback(bot: "Bot", cq: Dict) -> int:
     if not CVE_ID.match(cve_id):
         bot.tg.answer_callback(cq["id"])
         return 0
-    if action == "ai":
-        if not bot.analyst.on:
-            bot.tg.answer_callback(cq["id"], "Clé API Claude absente")
-            return 0
-        bot.tg.answer_callback(cq["id"], "Analyse en cours…")
-        bot.ai_requests.append({"kind": "analyze", "cve": cve_id, "message_id": msg["message_id"]})
-        bot.tg.edit_keyboard(chat, msg["message_id"], without_ai_row((msg.get("reply_markup") or {}).get("inline_keyboard")))
-        return 1
     st = bot.state
     until = None
     if action == "done":

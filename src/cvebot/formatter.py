@@ -20,7 +20,6 @@ def escape(text: str) -> str:
 def attr(text: str) -> str:
     """Valeur d'attribut HTML (href)."""
     return html.escape(text or "", quote=True)
-from .ai import PRIORITIES, plain_to_html
 from .models import CVE, Level, cve_url
 
 TG_LIMIT = 4096
@@ -222,45 +221,6 @@ def replace_watch_row(keyboard: Keyboard, product: str, row: List[Dict]) -> Keyb
     return [row if any(b.get("callback_data") in datas for b in r) else r for r in (keyboard or [])]
 
 
-AI_PREFIX = "ai:"
-
-
-def ai_row(cve_id: str) -> List[Dict]:
-    return [{"text": "🧠 Analyse détaillée", "callback_data": f"{AI_PREFIX}{cve_id}"}]
-
-
-def without_ai_row(keyboard: Keyboard) -> List[List[Dict]]:
-    return [r for r in (keyboard or []) if not any(str(b.get("callback_data", "")).startswith(AI_PREFIX) for b in r)]
-
-
-def ai_lines(ai: Dict[str, str]) -> List[str]:
-    """Analyse d'Opus : priorité motivée, protection en attendant, comment vérifier."""
-    lines = [f"<b>Priorité :</b> {PRIORITIES[ai['priorite']]}" + (f" — {escape(truncate(ai['raison'], 160))}" if ai["raison"] else "")]
-    for title, key, size in (("En attendant", "attente", 260), ("Qui est touché", "concerne", 220),
-                             ("Vérifier", "verifier", 220)):
-        if ai.get(key):
-            lines.append(f"<b>{title} :</b> {escape(truncate(ai[key], size))}")
-    return lines
-
-
-def format_analysis(cve: CVE, ins: Insight, ai: Dict[str, str]) -> str:
-    """Analyse demandée par le bouton 🧠, envoyée en réponse à l'alerte."""
-    head = [f"🧠 <b>{escape(ins.label)} — {escape(ins.impact)}</b>", escape(truncate(ai["resume"], 400)), ""]
-    return "\n".join(head + ai_lines(ai) + [f"<b>À faire :</b> {escape(truncate(ins.action, 220))}", "",
-                                            f"<i>{escape(cve.id)} · analyse par Claude Opus 5.6, à recouper avec l'avis de l'éditeur</i>"])
-
-
-def format_answer(answer: str, sources: Sequence[Tuple[str, str]]) -> str:
-    text = plain_to_html(truncate_lines(answer, 3000))
-    if sources:
-        text += "\n\n<b>Sources :</b>\n" + "\n".join(f"• <a href=\"{attr(u)}\">{escape(truncate(t, 70))}</a>" for t, u in sources)
-    return "🧠 " + text
-
-
-def truncate_lines(text: str, n: int) -> str:
-    return text if len(text) <= n else text[:n].rsplit("\n", 1)[0].rstrip() + "\n…"
-
-
 def cve_keyboard(cve: CVE) -> Keyboard:
     row = [{"text": t, "url": u} for t, u in pick_refs(cve)][:2]
     row.append({"text": "🔍 Détails", "url": cve.nvd_url})
@@ -302,7 +262,6 @@ def format_cve(
     escalated: bool = False,
     reason: str = "",
     prefix: str = "",
-    ai: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Keyboard]:
     lines = []
     if prefix:
@@ -313,15 +272,15 @@ def format_cve(
     lines.append(f"{level.emoji} <b>{escape(ins.label)} — {escape(ins.impact)}</b>")
     sub = ins.risk + (f" · {ins.access}" if ins.access else "")
     lines.append(escape(sub))
-    if ai:
-        lines += [f"🧠 {escape(truncate(ai['resume'], 400))}", ""]
     lines.append(f"<b>Exploitée ?</b> {ins.exploitation}")
     if cve.versions:
         lines.append(f"<b>Versions touchées :</b> {escape(truncate(' ; '.join(cve.versions), 240))}")
+    lines.append(f"<b>Priorité :</b> {escape(ins.priority)}")
     lines.append(f"<b>À faire :</b> {escape(truncate(ins.action, 220))}")
-    if ai:
-        lines += ai_lines(ai)
-    lines.append(fold(technical_lines(cve, getattr(cve, "vendor_note", ""))))
+    if ins.shield:
+        lines.append(f"<b>En attendant :</b> {escape(ins.shield)}")
+    check = [f"<b>Vérifier ta version :</b> {ins.check}", ""] if ins.check else []
+    lines.append(fold(check + technical_lines(cve, getattr(cve, "vendor_note", ""))))
     lines.append(hashtags(ins.tags + [slug(LEVEL_WORD[level])]))
     return "\n".join(l for l in lines if l is not None), cve_keyboard(cve)
 
@@ -550,7 +509,6 @@ def format_digest(
     handled: int = 0,
     health: str = "",
     today: Optional[datetime] = None,
-    brief: str = "",
 ) -> str:
     today = today or datetime.now()
     night = [p for p in pending if p.get("level", 1) >= 2]  # 🟠 gardées pendant les heures calmes
@@ -568,8 +526,6 @@ def format_digest(
     head.append(" · ".join(stats) + " <i>(24 h)</i>")
     if health:
         head.append(health)
-    if brief:
-        head += ["", f"🧠 {escape(truncate(brief, 700))}"]
     if top:
         head += ["", "🎯 <b>À traiter en priorité</b>"] + [top_line(i + 1, t) for i, t in enumerate(top)]
     night_folded: List[str] = []

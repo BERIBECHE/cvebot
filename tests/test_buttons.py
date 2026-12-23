@@ -60,7 +60,7 @@ def test_foreign_chat_and_bad_data_ignored(bot):  # noqa: F811
 def test_handled_leaves_top3(bot):  # noqa: F811
     now = now_utc()
     for cid in ("CVE-2026-1", "CVE-2026-2"):
-        bot.state["seen"][cid] = {"ts": iso(now), "level": 2, "cvss": 8.0, "kev": False}
+        bot.state["seen"][cid] = {"ts": iso(now), "level": 2, "cvss": 8.0, "kev": False, "products": ["Zabbix"]}
         bot.state.record_alert(cid, 2, now)
     bot.state["handled"]["CVE-2026-1"] = iso(now)
     top = bot.top_items(now - timedelta(hours=24))

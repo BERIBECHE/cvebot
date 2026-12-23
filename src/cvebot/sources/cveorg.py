@@ -42,6 +42,10 @@ FETCH_RE = re.compile(r'"fetchTime"\s*:\s*"([^"]+)"')
 ENTRY_RE = re.compile(r'"cveId"\s*:\s*"(CVE-\d{4}-\d{4,})".*?"githubLink"\s*:\s*"([^"]+)"', re.DOTALL)
 
 
+# cve.org et la NVD n'écrivent pas les étiquettes de liens pareil : on garde celles de la NVD
+NVD_TAGS = {"vendor-advisory": "Vendor Advisory", "patch": "Patch", "exploit": "Exploit", "mitigation": "Mitigation"}
+
+
 def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
@@ -73,6 +77,7 @@ def _metric(container: Dict) -> Tuple[Optional[float], Optional[str], Optional[s
 
 
 PLAIN_VERSION = re.compile(r"^v?\d+(?:\.\d+)+$")
+NUMERIC = re.compile(r"^v?\d+(?:\.\d+)*$")
 NO_FLOOR = {"", "0", "0.0", "0.0.0", "*", "-", "n/a", "unspecified", "unknown"}
 
 
@@ -121,6 +126,32 @@ def affected_versions(cna: Dict, limit: int = 4) -> Tuple[List[str], List[str]]:
     return out, list(dict.fromkeys(fixed)) if len(by_product) == 1 else []
 
 
+def version_ranges(cna: Dict) -> Tuple[List[Tuple[str, str, str, bool]], bool]:
+    """Plages comparables (produit, dès, jusqu'à, borne incluse), et si elles couvrent toute la déclaration.
+
+    Incomplet = une partie n'est pas lisible : on pourra dire « touchée », jamais « pas touchée ».
+    """
+    out: List[Tuple[str, str, str, bool]] = []
+    complete = bool(cna.get("affected"))
+    for a in cna.get("affected", []) or []:
+        name = str(a.get("product") or "").strip()
+        if a.get("defaultStatus") in ("affected", "unknown") or not a.get("versions"):
+            complete = False
+        for v in a.get("versions", []) or []:
+            if v.get("status") != "affected":
+                continue
+            low = str(v.get("version") or "").strip()
+            low = "" if low.lower() in NO_FLOOR else low
+            below = re.sub(r"\s+or later$", "", str(v.get("lessThan") or "").strip(), flags=re.I)
+            upto = str(v.get("lessThanOrEqual") or "").strip()
+            high = below or upto or low
+            if v.get("versionType") in ("git", "rpm") or not NUMERIC.match(high) or (low and not NUMERIC.match(low)):
+                complete = False
+                continue
+            out.append((name, low, high, not below))
+    return out, complete
+
+
 def record_link(cve_id: str) -> str:
     _, year, num = cve_id.split("-")
     return f"https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/{num[:-3]}xxx/{cve_id}.json"
@@ -149,6 +180,7 @@ def parse_record(rec: Dict) -> Optional[CVE]:
     cwes = sorted({d["cweId"] for p in cna.get("problemTypes", []) for d in p.get("descriptions", []) if d.get("cweId")})
     affected = [f"{a.get('vendor', '')} {a.get('product', '')}".strip() for a in cna.get("affected", []) or []]
     versions, fixed = affected_versions(cna)
+    ranges, complete = version_ranges(cna)
     return CVE(
         id=meta["cveId"],
         description=desc.strip(),
@@ -162,10 +194,12 @@ def parse_record(rec: Dict) -> Optional[CVE]:
         # Domaine approximatif de l'éditeur (SolarWinds → solarwinds.com), pour les règles par CNA
         source=f"cna@{short}.com" if short else "",
         cwes=cwes,
-        references=[{"url": r["url"], "tags": r.get("tags", [])} for r in cna.get("references", []) if r.get("url")],
+        references=[{"url": r["url"], "tags": [NVD_TAGS.get(t, t) for t in r.get("tags", [])]} for r in cna.get("references", []) if r.get("url")],
         affected=affected,
         versions=versions,
         fixed_versions=fixed,
+        ranges=ranges,
+        ranges_complete=complete,
     )
 
 

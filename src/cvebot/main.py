@@ -19,8 +19,14 @@ import requests
 import yaml
 from zoneinfo import ZoneInfo
 
+from . import bilan
+from .ai import AIError, Analyst, cve_facts
 from .commands import COMMANDS, parse_duration, process_updates
 from .formatter import (
+    ai_row,
+    format_analysis,
+    format_answer,
+    escape,
     format_advisory,
     format_advisory_batch,
     format_certfr_alert,
@@ -34,6 +40,7 @@ from .formatter import (
     severity_fr,
     truncate,
     unwatch_rows,
+    without_ai_row,
 )
 from .insights import build as build_insight
 from .insights import Insight, classify
@@ -42,6 +49,7 @@ from .models import CVE, Level
 from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
 from .sources.cveorg import fetch_new as fetch_cveorg
+from .sources.cveorg import fetch_one as fetch_cveorg_one
 from .sources.epss import fetch_epss
 from .sources.kev import fetch_kev
 from .sources.nvd import NVDClient
@@ -61,6 +69,8 @@ CVEORG_FIRST = timedelta(hours=2)
 LATE_NEWS = timedelta(hours=48)        # CVE « ancienne » repérée tard : digest plutôt qu'alerte  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
 PATCH_TUESDAY_MIN = 10
+AI_ALERTS_PER_RUN = 4                  # analyses automatiques par passage ; le bouton 🧠 couvre le reste
+CVE_IN_TEXT = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 VENDOR_CNA = {"fortinet.com": "Fortinet", "cisco.com": "Cisco", "microsoft.com": "Microsoft"}
 # L'éditeur signale une exploitation active (« Cisco is not aware of… » ne doit pas compter)
 EXPLOITED_RE = re.compile(
@@ -102,6 +112,9 @@ class Bot:
         self.tg = TelegramClient(token or "dry", chat or "0", dry_run=dry_run)
         self._kev: Optional[Dict[str, Dict]] = None
         self.translator = Translator(os.getenv("DEEPL_API_KEY"), self.state["translations"], self.session)
+        self.analyst = Analyst(os.getenv("ANTHROPIC_API_KEY"), self.state["ai"], self.config.get("ai"))
+        self.ai_alerts: List[Dict] = []   # alertes 🔴 envoyées, à compléter par une analyse en fin de passage
+        self.ai_requests: List[Dict] = []  # demandes faites dans Telegram (question libre ou bouton 🧠)
         self.reload_watchlist()
         self.reload_thresholds()
 
@@ -251,12 +264,148 @@ class Bot:
             return
         if cve.description_fr is None:
             self.translate_cves([cve], 500)
+        self.add_versions(cve)
         ins = build_insight(cve, products, label=label)
         self.note_insight(cve.id, ins)
-        text, kb = format_cve(cve, level, ins, escalated)
-        kb = kb + unwatch_rows([p.name for p in products], limit=1)
-        self.tg.send(text, kb, silent=level < Level.CRITICAL)
+        known = self.analyst.cached(cve.id)
+        text, kb = format_cve(cve, level, ins, escalated, ai=known)
+        offer = [ai_row(cve.id)] if self.analyst.on and not known else []
+        kb = kb + offer + unwatch_rows([p.name for p in products], limit=1)
+        # L'alerte part tout de suite ; l'analyse d'une 🔴 complète le message en fin de passage
+        message_id = self.tg.send(text, kb, silent=level < Level.CRITICAL)
+        if offer and message_id and level == Level.CRITICAL and self.analyst.auto:
+            self.ai_alerts.append({"cve": cve, "level": level, "ins": ins, "escalated": escalated, "keyboard": kb,
+                                   "message_id": message_id, "products": [p.name for p in products]})
         self.state.record_alert(cve.id, level, now)
+
+    def add_versions(self, cve: CVE) -> None:
+        """Versions touchées déclarées sur cve.org, quand la CVE est arrivée par une autre source."""
+        if cve.versions or not CVE_IN_TEXT.fullmatch(cve.id):
+            return
+        rec = fetch_cveorg_one(self.session, cve.id)
+        if rec:
+            cve.versions, cve.fixed_versions = rec.versions, rec.fixed_versions
+            cve.affected = cve.affected or rec.affected
+
+    def lookup(self, cve_id: str) -> Optional[CVE]:
+        """Fiche complète d'une CVE : NVD, sinon cve.org (la NVD a souvent des heures de retard)."""
+        cve = None
+        try:
+            cve = self.nvd.get_cve(cve_id)
+        except Exception as exc:
+            log.warning("NVD %s : %s", cve_id, exc)
+        if cve is None:
+            cve = fetch_cveorg_one(self.session, cve_id)
+        if cve is not None:
+            self.add_versions(cve)
+            self.enrich([cve])
+        return cve
+
+    # ---------- analyses par Claude (facultatif) ----------
+    def run_ai(self) -> None:
+        """Après les alertes et la sauvegarde : l'IA ne retarde ni ne bloque jamais la veille."""
+        alerts, requests_ = self.ai_alerts[:AI_ALERTS_PER_RUN], self.ai_requests
+        self.ai_alerts, self.ai_requests = [], []
+        if not alerts and not requests_:
+            return
+        self.analyst.start_run()
+        for job in alerts:
+            cve = job["cve"]
+            try:
+                ai = self.analyst.analyze(now_utc(), cve, job["products"], job["ins"].label)
+                text, _ = format_cve(cve, job["level"], job["ins"], job["escalated"], ai=ai)
+                self.tg.edit_text(job["message_id"], text, without_ai_row(job["keyboard"]))
+            except AIError as exc:
+                log.warning("Analyse de %s : %s", cve.id, exc)
+                self.warn_ai(str(exc))
+            except Exception as exc:  # l'alerte est déjà partie : une analyse ratée ne casse rien
+                log.warning("Analyse de %s : %s", cve.id, type(exc).__name__)
+        for req in requests_:
+            try:
+                self.answer(req)
+            except AIError as exc:
+                self.tg.send(f"🧠 Pas de réponse : {escape(str(exc))}.", silent=True, reply_to=req["message_id"])
+            except Exception as exc:  # jamais le contenu de la question dans les logs (dépôt public)
+                log.error("Demande IA : %s", type(exc).__name__)
+                self.tg.send("🧠 Pas de réponse : erreur inattendue, réessaie.", silent=True, reply_to=req["message_id"])
+        if not self.dry_run:
+            self.state.save()
+
+    def warn_ai(self, reason: str) -> None:
+        """Un problème qui demande une action (clé, crédits, budget) n'est signalé qu'une fois par mois."""
+        if not any(w in reason for w in ("clé", "crédits", "budget")):
+            return
+        mark = f"{now_utc():%Y-%m} {reason}"
+        if self.state["ai"]["warned"] != mark:
+            self.state["ai"]["warned"] = mark
+            self.tg.send(f"🧠 Analyses en pause : {escape(reason)}. Les alertes continuent normalement.", silent=True)
+
+    def answer(self, req: Dict) -> None:
+        now = now_utc()
+        if req["kind"] == "analyze":
+            cve = self.lookup(req["cve"])
+            if cve is None:
+                raise AIError(f"fiche {req['cve']} introuvable")
+            products = self.watchlist.match(cve)
+            ins = build_insight(cve, products, label=(self.state["seen"].get(cve.id) or {}).get("label"))
+            ai = self.analyst.cached(cve.id) or self.analyst.analyze(now, cve, [p.name for p in products], ins.label)
+            self.tg.send(format_analysis(cve, ins, ai), silent=True, reply_to=req["message_id"])
+            return
+        why = self.analyst.blocked(now)
+        if why:
+            raise AIError(why)
+        text, sources = self.analyst.ask(now, req["text"], self.ai_context(req["text"], req["replied"]))
+        self.tg.send(format_answer(text, sources), silent=True, reply_to=req["message_id"])
+
+    def ai_context(self, question: str, replied: str) -> Dict:
+        """Ce que l'IA sait pour répondre : produits suivis, alertes récentes, message cité, fiches des CVE nommées."""
+        recent = []
+        since = now_utc() - timedelta(days=14)
+        for h in reversed(self.state["history"]):
+            v = self.state["seen"].get(h["id"])
+            if not v or parse_iso(h["ts"]) < since or any(r["id"] == h["id"] for r in recent):
+                continue
+            recent.append({"id": h["id"], "date": h["ts"][:10], "niveau": Level(h["level"]).label.lower(),
+                           "produit": v.get("label") or ", ".join(v.get("products") or []), "effet": v.get("impact", ""),
+                           "cvss": v.get("cvss"), "exploitee": bool(v.get("kev")), "traitee": h["id"] in self.state["handled"]})
+            if len(recent) >= 80:
+                break
+        ids = list(dict.fromkeys(m.upper() for m in CVE_IN_TEXT.findall(f"{question} {replied}")))[:3]
+        cves = [c for c in (self.lookup(i) for i in ids) if c]
+        return {
+            "date": f"{now_utc():%Y-%m-%d}", "produits_suivis": [p.name for p in self.watchlist.products],
+            "alertes_recentes": recent, "message_auquel_la_question_repond": replied[:4000],
+            "fiches_cve": [cve_facts(c, [p.name for p in self.watchlist.match(c)]) for c in cves],
+        }
+
+    def digest_brief(self, pending: List[Dict], top: List[Dict]) -> str:
+        """Résumé du matin par Claude, ou rien (le digest part de toute façon)."""
+        now = now_utc()
+        since = now - timedelta(hours=24)
+        ids = {h["id"] for h in self.state["history"] if parse_iso(h["ts"]) > since}
+        items = [{"id": i, **self.state["seen"][i]} for i in ids if i in self.state["seen"]]
+        items += [p for p in pending if p.get("id") not in ids]
+        if len(items) < 2 or self.analyst.blocked(now):
+            return ""
+        rows = [{"produit": p.get("label") or p.get("vendor") or p.get("title"), "effet": p.get("impact") or p.get("title"),
+                 "cvss": p.get("cvss"), "niveau": Level(p.get("level", 1)).label.lower(), "exploitee": bool(p.get("kev")),
+                 "a_distance_sans_compte": bool(p.get("remote")), "correction": p.get("fix", ""),
+                 "traitee": p.get("id") in self.state["handled"], "a_traiter_en_priorite": any(t["id"] == p.get("id") for t in top)}
+                for p in sorted(items, key=lambda p: (p.get("level", 1), p.get("cvss") or 0), reverse=True)[:60]]
+        try:
+            return self.analyst.brief(now, rows)
+        except AIError as exc:
+            log.warning("Résumé du digest : %s", exc)
+            self.warn_ai(str(exc))
+        except Exception as exc:
+            log.warning("Résumé du digest : %s", type(exc).__name__)
+        return ""
+
+    def send_bilan(self, weekly: bool = False) -> bool:
+        tz, _, _ = self.digest_settings()
+        stats = bilan.week_stats(self.state, bilan.last_full_day(now_utc(), tz, weekly), tz)
+        self.tg.send_photo(bilan.render(stats), bilan.caption(stats))
+        return True
 
     # ---------- avis éditeurs ----------
     def mark_seen(self, cve_id: str, level: Level, desc: str, product: str, now, cvss: Optional[float] = None,
@@ -449,6 +598,13 @@ class Bot:
         if self.dry_run:
             return
         self.guard("Telegram (commandes)", process_updates, self)
+        menu = [c["command"] for c in COMMANDS]
+        if self.state["menu"] != menu:  # nouvelles commandes : le menu Telegram se met à jour tout seul
+            try:
+                self.tg.set_commands(COMMANDS)
+                self.state["menu"] = menu
+            except RuntimeError as exc:
+                log.warning("Menu des commandes : %s", exc)
         self.state.save()
 
     def check_gap(self, now, since: Optional[timedelta]) -> None:
@@ -518,6 +674,8 @@ class Bot:
                 elif n.cvss is None and c.cvss is not None:
                     # Fiche NVD pas encore analysée : on prend le score de l'éditeur ou de la CISA
                     n.cvss, n.cvss_version, n.cvss_vector, n.cvss_source = c.cvss, c.cvss_version, c.cvss_vector, c.cvss_source
+                if n is not None:
+                    n.versions, n.fixed_versions = c.versions, c.fixed_versions
             stats["cveorg"] = len(org)
 
         for cid in sorted(new_kev)[:25]:
@@ -635,6 +793,8 @@ class Bot:
         day = self.digest_due(now)
         if day and self.guard("Digest", self.send_digest):
             self.state["last_digest"] = day
+            if datetime.fromisoformat(day).weekday() == 0:  # lundi : bilan de la semaine écoulée, en image
+                self.guard("Bilan", self.send_bilan, True)
 
         # 8. Sauvegarde
         if nvd_ok:
@@ -645,6 +805,9 @@ class Bot:
         if not self.dry_run:
             self.state.save()
         log.info("Run terminé : %s", stats)
+
+        # 9. Analyses et réponses de Claude, une fois la veille terminée et sauvegardée
+        self.run_ai()
         return stats
 
     def check_escalations(self) -> int:
@@ -667,7 +830,12 @@ class Bot:
             products = [p for p in self.watchlist.products if p.name in v.get("products", [])]
             th, skip_unscored = effective(self.th, products)
             new = score(v.get("cvss"), bool(v.get("products")), cid in kev, e, th, skip_unscored)
-            if new is None or new <= v["level"] or self.state.is_muted(cid):
+            # Seule une évolution compte (EPSS ou KEV) : une CVE rangée au digest à sa parution (accès local,
+            # Microsoft, hors liste…) ne doit pas revenir le lendemain matin en « escalade » sans rien de neuf
+            before = score(v.get("cvss"), bool(v.get("products")), bool(v.get("kev")), v.get("epss"), th, skip_unscored)
+            epss_jump = (e or 0) >= th["critical_epss"] > (v.get("epss") or 0)
+            changed = new is not None and (new > (before or 0) or (epss_jump and new >= Level.HIGH))
+            if not changed or new <= v["level"] or self.state.is_muted(cid):
                 continue
             cve = None
             try:
@@ -719,8 +887,9 @@ class Bot:
         cve_items = [p for p in pending if p.get("type") == "cve"]
         for p, t in zip(cve_items, self.fr_many([p.get("desc", "") for p in cve_items])):
             p["desc"] = t
+        top = self.top_items(since)
         self.tg.send(
-            format_digest(pending, counts, escalations, top=self.top_items(since), health=self.health_line(),
+            format_digest(pending, counts, escalations, top=top, brief=self.digest_brief(pending, top), health=self.health_line(),
                           handled=sum(parse_iso(v) > since for v in self.state["handled"].values())),
             silent=True,
         )
@@ -736,14 +905,14 @@ class Bot:
             cve_id = hist[-1]["id"]
         cve_id = cve_id.strip().upper()
         prev = self.state["seen"].get(cve_id, {})
-        cve = self.nvd.get_cve(cve_id) if cve_id.startswith("CVE-") else None
+        cve = self.lookup(cve_id) if CVE_IN_TEXT.fullmatch(cve_id) else None
         if cve is None:
-            return f"{cve_id} introuvable dans la NVD."
-        self.enrich([cve])
+            return f"{cve_id} introuvable (NVD et cve.org)."
         products = [p for p in self.watchlist.products if p.name in prev.get("products", [])] or self.watchlist.match(cve)
         level = Level(prev["level"]) if prev.get("level") else (self.level_for(cve, products) or Level.MEDIUM)
         self.translate_cves([cve], 500)
-        text, kb = format_cve(cve, level, build_insight(cve, products), prefix="🔁 <i>Renvoi</i>")
+        text, kb = format_cve(cve, level, build_insight(cve, products), prefix="🔁 <i>Renvoi</i>",
+                              ai=self.analyst.cached(cve.id))
         self.tg.send(text, kb, silent=True)
         return ""
 
@@ -801,6 +970,7 @@ class Bot:
         self.state.prune()
         if not self.dry_run:
             self.state.save()
+        self.run_ai()
 
 
 def main(argv: Optional[List[str]] = None) -> None:

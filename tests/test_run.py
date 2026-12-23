@@ -20,8 +20,18 @@ class FakeTG:
         self.messages = []
         self.updates = []
 
-    def send(self, text, keyboard=None, silent=False, chat_id=None):
-        self.messages.append({"text": text, "silent": silent, "keyboard": keyboard})
+    def send(self, text, keyboard=None, silent=False, chat_id=None, reply_to=None):
+        self.messages.append({"text": text, "silent": silent, "keyboard": keyboard, "reply_to": reply_to})
+        return len(self.messages)
+
+    def edit_text(self, message_id, text, keyboard=None):
+        self.edited = getattr(self, "edited", []) + [{"id": message_id, "text": text, "keyboard": keyboard}]
+
+    def set_commands(self, commands):
+        self.menu = commands
+
+    def send_photo(self, png, caption, silent=True):
+        self.photos = getattr(self, "photos", []) + [{"png": png, "caption": caption}]
 
     def get_updates(self, offset):
         out, self.updates = self.updates, []
@@ -57,7 +67,9 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "fetch_fortinet", lambda s: [])
     monkeypatch.setattr(main_mod, "fetch_cisco", lambda s: [])
     monkeypatch.setattr(main_mod, "fetch_cveorg", lambda s, since: ([], None))
+    monkeypatch.setattr(main_mod, "fetch_cveorg_one", lambda s, cid: None)
     monkeypatch.delenv("DEEPL_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     b = main_mod.Bot(CONFIG, str(tmp_path / "state.json"), dry_run=True)
     b.dry_run = False  # on veut sauver l'état et traiter les commandes, mais via FakeTG
     b.tg = FakeTG()

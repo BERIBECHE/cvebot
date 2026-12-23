@@ -70,6 +70,28 @@ traduites avec **DeepL** si le secret `DEEPL_API_KEY` est défini :
 Les traductions sont mises en cache (un texte n'est jamais traduit deux fois) et le bot repasse en anglais
 de lui-même, en te prévenant, si le quota mensuel atteint 95 %. Sans clé, tout fonctionne, en anglais.
 
+### Analyses par Claude Opus 5.6 (facultatif)
+
+Avec le secret `ANTHROPIC_API_KEY`, le bot :
+
+- complète chaque alerte 🔴 : résumé en clair, priorité motivée, protection en attendant, comment vérifier.
+  L'alerte part toujours **d'abord** ; le message est complété en fin de passage, sans nouvelle notification ;
+- ajoute un bouton **🧠 Analyse détaillée** sous les autres alertes ;
+- répond aux **questions libres** (message direct, réponse à une alerte ou `/ask`), avec recherche web et sources ;
+- ouvre le digest par l'essentiel de la journée en quelques phrases.
+
+Mise en route : créer une clé sur <https://platform.claude.com>, puis `gh secret set ANTHROPIC_API_KEY -R <compte>/cvebot`.
+L'API est facturée à part d'un abonnement Claude. Le bot s'arrête à `monthly_budget_usd` (5 $ par défaut, bloc `ai:` de
+`config/watchlist.yml`) ; `/status` affiche la dépense estimée. Fixer aussi une limite dans la Console.
+
+Si les filtres de sécurité du modèle refusent une demande, l'API la confie à un autre modèle Claude (`fallbacks`).
+Opus 5.6 impose une conservation des données de 30 jours chez Anthropic. Les questions et réponses ne sont jamais écrites
+dans l'état (branche publique) ni dans les logs. Sans clé, tout le reste fonctionne à l'identique.
+
+### Bilan de la semaine
+
+Chaque lundi avec le digest, et à la demande avec `/bilan` : une image avec les failles par jour et par produit.
+
 ## Mise en place (~15 min)
 
 1. **Créer le bot** : sur Telegram, écrire à [@BotFather](https://t.me/BotFather) → `/newbot` → noter le **token**.
@@ -141,10 +163,12 @@ sur GitHub Actions, le tap est pris en compte au passage suivant (quelques minut
 | `/digest` | envoyer le digest maintenant |
 | `/mute <produit\|éditeur\|CVE> [12h\|7d\|2w]` / `/unmute` | mettre en sourdine (éditeurs : `microsoft`, `fortinet`, `cisco`) |
 | `/threshold <cvss>` / `/threshold reset` | seuil d'alerte immédiate |
+| `/bilan` | bilan des 7 derniers jours, en image |
+| `/ask <question>` (ou message libre) | question à Claude (clé API requise) |
 | `/status` | dernière exécution, compteurs, sources en erreur |
 
 Sur GitHub Actions le bot n'est pas actif en permanence : les commandes sont lues au passage suivant,
-**la réponse arrive donc sous ~10 minutes**. Pour des réponses instantanées, voir « Passer sur un serveur ».
+**la réponse arrive donc sous 2 à 3 minutes** (avec le déclencheur externe). Pour des réponses instantanées, voir « Passer sur un serveur ».
 
 Seul le chat configuré dans `TELEGRAM_CHAT_ID` peut piloter le bot.
 

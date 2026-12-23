@@ -140,6 +140,9 @@ def pretty_product(vendor: str, product: str) -> str:
     return name
 
 
+UNIDENTIFIED = "Produit non identifié"
+
+
 def product_label(cpes: Sequence[Tuple[str, str]], description: str, products: Sequence = (), kev: Optional[Dict] = None) -> str:
     if kev and (kev.get("vendorProject") or kev.get("product")):
         vp, pr = kev.get("vendorProject", ""), kev.get("product", "")
@@ -157,7 +160,7 @@ def product_label(cpes: Sequence[Tuple[str, str]], description: str, products: S
         kw = p.matched_keyword(description) if hasattr(p, "matched_keyword") else None
         if kw:
             return kw
-    return products[0].name if products else "Produit non identifié"
+    return products[0].name if products else UNIDENTIFIED
 
 
 def vector_parts(vector: Optional[str]) -> Dict[str, str]:
@@ -231,6 +234,19 @@ def kev_action(kev: Dict) -> str:
     return action
 
 
+def declared_product(affected: Sequence[str]) -> str:
+    """Nom du produit déclaré par l'éditeur sur cve.org, s'il n'y en a qu'un et qu'il est lisible."""
+    names = list(dict.fromkeys(a.strip() for a in affected if a.strip()))
+    if len(names) != 1 or "n/a" in names[0].lower():
+        return ""
+    words = names[0].split()
+    half = len(words) // 2
+    if len(words) % 2 == 0 and [w.lower() for w in words[:half]] == [w.lower() for w in words[half:]]:
+        words = words[half:]  # « Centreon Centreon »
+    name = " ".join(words)
+    return name if len(name) <= 45 else ""
+
+
 def build(
     cve,
     products: Sequence = (),
@@ -245,6 +261,12 @@ def build(
     remote_unauth = remote and (v.get("PR") == "N" or v.get("Au") == "N")
     key, emoji, impact = classify(desc_en, cve.cwes, remote)
     lab = label or product_label(cve.cpes, desc_en, products, cve.kev)
+    tag = lab
+    named = declared_product(cve.affected)
+    if named and not label and lab == UNIDENTIFIED:
+        lab = tag = named
+    elif named and not label and named.lower().startswith(lab.lower()):
+        lab = named  # « SolarWinds » → « SolarWinds Web Help Desk » ; le hashtag reste celui de la famille
     exploit_public = any("Exploit" in r.get("tags", []) for r in cve.references)
 
     exploited = bool(cve.kev) or bool(exploited_by)
@@ -263,13 +285,14 @@ def build(
         exploitation = " · ".join(bits)
         exploitation = exploitation[0].upper() + exploitation[1:] if exploitation[0].isalpha() else exploitation
 
-    fixed = find_fixed_versions(desc_en)
+    # Versions corrigées : celles du texte, sinon celles déclarées par l'éditeur sur cve.org
+    fixed = find_fixed_versions(desc_en) or cve.fixed_versions[:3]
     tagged_ref = any(t in r.get("tags", []) for r in cve.references for t in ("Patch", "Vendor Advisory"))
     resolved = re.search(r"has been resolved|has been (fixed|patched|addressed)|was addressed|is fixed|remediated", desc_en, re.I)
     if cve.kev:
         action = kev_action(cve.kev)
     elif fixed:
-        action = f"mettre à jour vers {', '.join(fixed)} ou plus récent"
+        action = f"mettre à jour vers {', '.join(fixed)} ou plus récent" + (" (selon ta branche)" if len(fixed) > 1 and not find_fixed_versions(desc_en) else "")
     elif tagged_ref:
         action = "appliquer le correctif de l'éditeur (bouton ci-dessous)"
     elif resolved:
@@ -282,7 +305,7 @@ def build(
         action += " ; en attendant, limiter l'exposition réseau"
     action = action[0].upper() + action[1:]
 
-    tags = [product_tag(lab)]
+    tags = [product_tag(tag)]
     if level_word:
         tags.append(slug(level_word))
     if exploited:

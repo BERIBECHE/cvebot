@@ -39,6 +39,8 @@ class CVE:
     cwes: List[str] = field(default_factory=list)
     cpes: List[Tuple[str, str]] = field(default_factory=list)  # (vendor, product)
     references: List[Dict] = field(default_factory=list)  # {"url":..., "tags":[...]}
+    versions: List[str] = field(default_factory=list)  # plages touchées, lisibles (« avant 8.0.5 »)
+    fixed_versions: List[str] = field(default_factory=list)  # premières versions saines (un seul produit)
     affected: List[str] = field(default_factory=list)  # « éditeur produit » déclarés par le CNA (cve.org)
     epss: Optional[float] = None
     epss_percentile: Optional[float] = None

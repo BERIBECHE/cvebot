@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 SEEN_RETENTION_DAYS = 120
-HISTORY_RETENTION_DAYS = 14
+HISTORY_RETENTION_DAYS = 21  # deux semaines pleines, pour comparer dans le bilan
 
 
 def now_utc() -> datetime:
@@ -41,8 +41,11 @@ DEFAULTS: Dict[str, Any] = {
     "threshold_override": None,
     "source_errors": {},
     "last_run": None,
+    "menu": [],             # commandes enregistrées dans le menu Telegram
     "last_run_stats": {},
     "translations": {},     # cache DeepL : sha1(texte) -> traduction
+    # Claude (public comme le reste de l'état : jamais de question ni de réponse ici)
+    "ai": {"month": "", "cost": 0.0, "month_calls": 0, "day": "", "calls": 0, "cache": {}, "warned": ""},
     "vendor_state": {"msrc_docs": {}, "msrc_seen": {}, "fortinet_seen": [], "cisco_seen": []},
 }
 
@@ -86,6 +89,9 @@ class State:
         self.data["history"] = [h for h in self.data["history"] if parse_iso(h["ts"]) > hist_cut]
         self.data["mutes"] = {k: v for k, v in self.data["mutes"].items() if parse_iso(v) > at}
         self.data["handled"] = {k: v for k, v in self.data["handled"].items() if parse_iso(v) > seen_cut}
+        ai_cut = at - timedelta(days=30)
+        cache = self.data["ai"]["cache"]
+        self.data["ai"]["cache"] = {k: v for k, v in cache.items() if parse_iso(v["ts"]) > ai_cut}
         self.data["certfr_seen"] = self.data["certfr_seen"][-600:]
 
     def save(self) -> None:

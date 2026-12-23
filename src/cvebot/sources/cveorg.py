@@ -72,6 +72,65 @@ def _metric(container: Dict) -> Tuple[Optional[float], Optional[str], Optional[s
     return None, None, None
 
 
+PLAIN_VERSION = re.compile(r"^v?\d+(?:\.\d+)+$")
+NO_FLOOR = {"", "0", "0.0", "0.0.0", "*", "-", "n/a", "unspecified", "unknown"}
+
+
+def affected_versions(cna: Dict, limit: int = 4) -> Tuple[List[str], List[str]]:
+    """Plages touchées en clair, et premières versions saines (seulement si un seul produit est concerné).
+
+    Ignorés : les commits git (noyau Linux), les produits déclarés « tout est touché sauf » et les
+    versions sans borne exploitable. Mieux vaut ne rien afficher qu'une plage fausse.
+    """
+    by_product: Dict[str, List[str]] = {}
+    fixed: List[str] = []
+    for a in cna.get("affected", []) or []:
+        if a.get("defaultStatus") == "affected":
+            continue
+        name = str(a.get("product") or "").strip()
+        for v in a.get("versions", []) or []:
+            if v.get("status") != "affected" or v.get("versionType") in ("git", "rpm"):
+                continue
+            low = str(v.get("version") or "").strip()
+            below = re.sub(r"\s+or later$", "", str(v.get("lessThan") or "").strip(), flags=re.I)
+            upto = str(v.get("lessThanOrEqual") or "").strip()
+            since = "" if low.lower() in NO_FLOOR else f" (depuis {low})"
+            if below and "*" not in below:
+                text = f"avant {below}{since}"
+                if PLAIN_VERSION.match(below):
+                    fixed.append(below)
+            elif upto and "*" not in upto:
+                text = f"jusqu'à {upto}{since}"
+            elif low.lower() not in NO_FLOOR and not below and not upto:
+                text = low
+                if re.search(r"[0-9a-f]{40}", low):  # commit git
+                    continue
+            else:
+                continue
+            if len(text) <= 70:
+                by_product.setdefault(name, []).append(text)
+    groups: Dict[Tuple[str, ...], List[str]] = {}
+    for name, texts in by_product.items():
+        groups.setdefault(tuple(dict.fromkeys(texts)), []).append(name)
+    out: List[str] = []
+    for texts, names in groups.items():
+        shown = ", ".join(texts[:limit]) + (f" et {len(texts) - limit} autre{'s' if len(texts) - limit > 1 else ''}" if len(texts) > limit else "")
+        out.append(f"{', '.join(names[:2])} : {shown}" if len(groups) > 1 else shown)
+    if len(out) > 3:
+        out = out[:3] + ["et d'autres produits"]
+    return out, list(dict.fromkeys(fixed)) if len(by_product) == 1 else []
+
+
+def record_link(cve_id: str) -> str:
+    _, year, num = cve_id.split("-")
+    return f"https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/{num[:-3]}xxx/{cve_id}.json"
+
+
+def fetch_one(session: requests.Session, cve_id: str) -> Optional[CVE]:
+    """Fiche cve.org d'une CVE précise, ou None (inconnue, illisible, réseau)."""
+    return fetch_record(session, record_link(cve_id))
+
+
 def parse_record(rec: Dict) -> Optional[CVE]:
     meta = rec.get("cveMetadata") or {}
     if meta.get("state") != "PUBLISHED":
@@ -89,6 +148,7 @@ def parse_record(rec: Dict) -> Optional[CVE]:
     short = (meta.get("assignerShortName") or "").strip().lower()
     cwes = sorted({d["cweId"] for p in cna.get("problemTypes", []) for d in p.get("descriptions", []) if d.get("cweId")})
     affected = [f"{a.get('vendor', '')} {a.get('product', '')}".strip() for a in cna.get("affected", []) or []]
+    versions, fixed = affected_versions(cna)
     return CVE(
         id=meta["cveId"],
         description=desc.strip(),
@@ -104,6 +164,8 @@ def parse_record(rec: Dict) -> Optional[CVE]:
         cwes=cwes,
         references=[{"url": r["url"], "tags": r.get("tags", [])} for r in cna.get("references", []) if r.get("url")],
         affected=affected,
+        versions=versions,
+        fixed_versions=fixed,
     )
 
 

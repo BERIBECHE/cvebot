@@ -188,8 +188,8 @@ En local, il n'est accessible que depuis ta machine, sans mot de passe, et utili
 3. Le donner au bot : `gh secret set ACTIONS_TOKEN -R <compte>/cvebot`
 
 **Mise en ligne sur Vercel** : dans les réglages du projet, définir `STATE_REPO`, `ACTIONS_REPO`, `ACTIONS_TOKEN`,
-`WEB_PASSWORD_HASH` (sortie de `python -m cvebot.web hash-password`) et `WEB_SESSION_SECRET`
-(`openssl rand -hex 32`), activer **Deployment Protection → Vercel Authentication → All Deployments**, puis
+`WEB_PASSWORD_HASH` et `WEB_SESSION_SECRET`
+(`openssl rand -hex 32` ; `scripts/vercel_secrets.sh` enregistre le code et le jeton), activer **Deployment Protection → Vercel Authentication → All Deployments**, puis
 déployer avec `npx vercel --prod`. Sans mot de passe configuré, l'API refuse tout accès. Ne pas relier Vercel au
 dépôt Git : la branche `state`, réécrite à chaque passage, pourrait déclencher un déploiement à chaque fois.
 Un changement de `config/watchlist.yml` demande un nouveau déploiement.

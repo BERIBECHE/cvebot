@@ -277,10 +277,12 @@ def create_app(
         with login_lock:
             if len(login_attempts) > 1000:
                 login_attempts.clear()
+            # Un code à 8 chiffres se devine : au-delà de 30 échecs, toutes adresses confondues, on ferme 15 min
+            recent = sum(now - t <= 900 for q in login_attempts.values() for t in q)
             attempts = login_attempts[ip]
             while attempts and now - attempts[0] > 900:
                 attempts.popleft()
-            if len(attempts) >= 5:
+            if len(attempts) >= 5 or recent >= 30:
                 return _json_error("too_many", "Trop de tentatives. Réessaie plus tard.", 429)
         body = request.get_json(silent=True)
         password = body.get("password") if isinstance(body, dict) else None
@@ -417,10 +419,13 @@ def create_app(
 
 
 def hash_password() -> None:
-    first = getpass.getpass("Mot de passe web : ")
-    second = getpass.getpass("Confirmer le mot de passe : ")
+    first = getpass.getpass("Code à 8 chiffres (ou mot de passe de 16 caractères) : ")
+    second = getpass.getpass("Confirmer : ")
     if first != second:
         raise SystemExit("Les mots de passe ne correspondent pas.")
-    if len(first) < 16:
-        raise SystemExit("Le mot de passe doit comporter au moins 16 caractères.")
+    if re.fullmatch(r"[0-9]{8,15}", first):
+        if len(set(first)) < 4 or first in "01234567890123456789" or first in "98765432109876543210":
+            raise SystemExit("Code trop facile à deviner : évite les suites et les répétitions.")
+    elif len(first) < 16:
+        raise SystemExit("Il faut un code d'au moins 8 chiffres, ou un mot de passe d'au moins 16 caractères.")
     print(generate_password_hash(first, method=HASH_METHOD))

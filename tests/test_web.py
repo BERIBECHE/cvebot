@@ -545,3 +545,23 @@ def test_missing_queue_dir_is_empty_when_repo_exists():
     assert ActionQueue("owner/actions", "token", session=Session(200)).list_ids() == []
     with pytest.raises(QueueUnavailable):
         ActionQueue("owner/actions", "token", session=Session(404)).list_ids()
+
+
+@pytest.mark.parametrize("code, ok", [
+    ("48201957", True), ("12345678", False), ("87654321", False), ("11112222", False), ("4820195", False), ("abcd1234", False),
+])
+def test_hash_password_accepts_a_non_trivial_8_digit_code(monkeypatch, capsys, code, ok):
+    monkeypatch.setattr("cvebot.web.app.getpass.getpass", lambda _prompt: code)
+    if ok:
+        hash_password()
+        assert capsys.readouterr().out.startswith(HASH_METHOD.split(":")[0])
+    else:
+        with pytest.raises(SystemExit):
+            hash_password()
+
+
+def test_login_closes_after_30_failures_from_many_addresses(monkeypatch):
+    client = configured_app(monkeypatch).test_client()
+    codes = [client.post("/api/login", base_url="https://localhost", json={"password": "wrong"},
+                         headers=csrf(**{"X-Vercel-Forwarded-For": f"203.0.113.{i}"})).status_code for i in range(31)]
+    assert codes == [401] * 30 + [429]

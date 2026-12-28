@@ -1,8 +1,10 @@
 """Consommation des actions déposées dans le dépôt privé."""
 from __future__ import annotations
 
+import copy
 import logging
 import os
+import time
 from typing import Any, Dict, List
 
 from .commands import cmd_mute, cmd_threshold, cmd_unmute, cmd_unwatch, cmd_watch
@@ -11,6 +13,8 @@ from .web.action_queue import ACTION_ID_RE, ActionQueue
 from .web.validation import valid_created_at, validate_action
 
 log = logging.getLogger(__name__)
+TOUCHED = ("handled", "mutes", "extra_watch", "removed_watch", "threshold_override")
+GIVE_UP_AFTER = 3600  # secondes : une action qui échoue encore après ce délai est abandonnée
 
 
 def process_actions(bot) -> int:
@@ -58,14 +62,21 @@ def process_actions(bot) -> int:
             _record(bot, action_id)
             log.warning("Action %s ignorée (format invalide)", action_id)
             continue
+        before = {k: copy.deepcopy(bot.state[k]) for k in TOUCHED}
         try:
             _apply(bot, action)
             _record(bot, action_id)
             count += 1
         except Exception:
+            # Tout ou rien : on revient en arrière et on retente au passage suivant.
             # Les journaux Actions sont publics : aucune cible ni contenu n'y apparaît.
-            _record(bot, action_id)
-            log.warning("Action %s ignorée (format invalide)", action_id)
+            for k, v in before.items():
+                bot.state[k] = v
+            bot.reload_watchlist()
+            bot.reload_thresholds()
+            if time.time() - int(action_id[:13]) / 1000 > GIVE_UP_AFTER:
+                _record(bot, action_id)
+            log.warning("Action %s en échec", action_id)
     return count
 
 

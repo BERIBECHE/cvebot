@@ -181,3 +181,32 @@ def test_bot_revalidates_action_id_from_queue(tmp_path, monkeypatch, caplog):
 def test_queue_identifier_pattern_is_exact():
     assert ACTION_ID_RE.fullmatch(ACTION_ID)
     assert not ACTION_ID_RE.fullmatch("../1700000000000-a1b2c3d4")
+
+
+def test_failed_action_is_rolled_back_retried_then_dropped(tmp_path, monkeypatch):
+    bot = make_bot(tmp_path)
+    bot.dry_run = False
+    targets = ["CVE-2026-0001", "CVE-2026-0002"]
+    fresh = "{}-a1b2c3d4".format(int(action_mod.time.time() * 1000))
+    use_queue(monkeypatch, Queue({fresh: payload("mute", targets, 7, fresh)}))
+    real, calls = action_mod.cmd_mute, []
+
+    def flaky(b, arg):
+        calls.append(arg)
+        if len(calls) == 2:
+            raise RuntimeError()
+        return real(b, arg)
+
+    monkeypatch.setattr(action_mod, "cmd_mute", flaky)
+    assert process_actions(bot) == 0
+    assert bot.state["mutes"] == {} and bot.state["applied_actions"] == []  # rien à moitié
+    assert process_actions(bot) == 1
+    assert set(bot.state["mutes"]) == {t.lower() for t in targets}
+
+    def broken(*_):
+        raise RuntimeError()
+
+    monkeypatch.setattr(action_mod, "cmd_mute", broken)
+    use_queue(monkeypatch, Queue({ACTION_ID: payload("mute", targets, 7)}))  # déposée il y a longtemps
+    assert process_actions(bot) == 0
+    assert ACTION_ID in bot.state["applied_actions"]

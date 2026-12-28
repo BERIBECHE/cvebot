@@ -114,6 +114,11 @@ async function post(type, targets, value) {
     return entry;
   } catch (e) {
     local = local.filter((a) => a !== entry); rebuild();
+    // Réponse perdue : l'action est peut-être partie quand même, la file fait foi
+    if (!e.status || e.status >= 500) {
+      etag = null; refresh();
+      throw new Error(`${e.message} Regarde « Actions en attente » dans Santé avant de recommencer.`);
+    }
     throw e;
   }
 }

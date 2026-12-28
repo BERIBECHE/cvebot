@@ -38,6 +38,8 @@ jobs:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
           DEEPL_API_KEY: ${{ secrets.DEEPL_API_KEY }}
           HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+          ACTIONS_REPO: ${{ github.repository_owner }}/cvebot-actions
+          ACTIONS_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
           PYTHONPATH: src
         run: python -m cvebot.main digest
 

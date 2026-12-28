@@ -20,6 +20,7 @@ import yaml
 from zoneinfo import ZoneInfo
 
 from . import bilan
+from .actions import process_actions
 from .commands import COMMANDS, parse_duration, process_updates
 from .formatter import (
     format_advisory,
@@ -50,7 +51,7 @@ from .sources.nvd import NVDClient
 from .state import State, iso, now_utc, parse_iso
 from .sources.vendors import Advisory, MsVuln, fetch_cisco, fetch_fortinet, fetch_msrc_doc, msrc_latest_docs
 from .telegram import TelegramClient
-from .translate import Translator
+from .translate import Translator, _key
 
 log = logging.getLogger("cvebot")
 
@@ -224,8 +225,12 @@ class Bot:
 
     def translate_cves(self, cves: List[CVE], length: int) -> None:
         srcs = [truncate(c.description or (c.kev or {}).get("shortDescription", ""), length) for c in cves]
-        for c, t in zip(cves, self.fr_many(srcs)):
+        for c, t, src in zip(cves, self.fr_many(srcs), srcs):
             c.description_fr = t
+            entry = self.state["seen"].get(c.id)
+            key = _key(src)
+            if entry is not None and key in self.state["translations"]:
+                entry["desc_translation_key"] = key
         actions = [c.kev for c in cves if c.kev and c.kev.get("requiredAction") and not c.kev.get("requiredAction_fr")]
         for k, t in zip(actions, self.fr_many([truncate(k["requiredAction"], 200) for k in actions])):
             k["requiredAction_fr"] = t
@@ -494,6 +499,7 @@ class Bot:
         if self.dry_run:
             return
         self.guard("Telegram (commandes)", process_updates, self)
+        self.guard("Actions web", process_actions, self)
         menu = [c["command"] for c in COMMANDS]
         if self.state["menu"] != menu:  # nouvelles commandes : le menu Telegram se met à jour tout seul
             try:
@@ -780,8 +786,13 @@ class Bot:
                 counts[h["level"]] = counts.get(h["level"], 0) + 1
         pending = [dict(p) for p in self.state["pending_digest"]]
         cve_items = [p for p in pending if p.get("type") == "cve"]
-        for p, t in zip(cve_items, self.fr_many([p.get("desc", "") for p in cve_items])):
+        desc_sources = [p.get("desc", "") for p in cve_items]
+        for p, t, src in zip(cve_items, self.fr_many(desc_sources), desc_sources):
             p["desc"] = t
+            entry = self.state["seen"].get(p.get("id"))
+            key = _key(truncate(src, 160))
+            if entry is not None and key in self.state["translations"]:
+                entry["desc_translation_key"] = key
         top = self.top_items(since)
         self.tg.send(
             format_digest(pending, counts, escalations, top=top, health=self.health_line(),

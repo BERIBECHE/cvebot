@@ -34,6 +34,7 @@ DEFAULTS: Dict[str, Any] = {
     "pending_digest": [],
     "last_digest": None,    # date locale (AAAA-MM-JJ) du dernier digest du matin
     "handled": {},          # CVE -> iso du tap « ✅ Traité »
+    "applied_actions": [],  # derniers identifiants lus dans la file web
     "history": [],          # [{ts, id, level}] alertes envoyées
     "mutes": {},            # clé (produit ou CVE, en minuscules) -> iso fin
     "extra_watch": [],
@@ -88,6 +89,7 @@ class State:
         self.data["mutes"] = {k: v for k, v in self.data["mutes"].items() if parse_iso(v) > at}
         self.data["handled"] = {k: v for k, v in self.data["handled"].items() if parse_iso(v) > seen_cut}
         self.data["certfr_seen"] = self.data["certfr_seen"][-600:]
+        self.data["applied_actions"] = self.data["applied_actions"][-500:]
 
     def save(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)

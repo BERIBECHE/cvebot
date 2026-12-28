@@ -27,7 +27,7 @@ function buckets(cves, days) {
 const short = (d) => d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 
 function chart({ list, step }) {
-  const W = 800, H = 260, L = 44, B = 28, T = 10;
+  const W = 800, H = 260, L = 68, B = 28, T = 10;
   const top = Math.max(...list.map((b) => b[1] + b[2] + b[3]), 1);
   const unit = 10 ** Math.floor(Math.log10(top));
   const tick = [0.25, 0.5, 1, 2, 2.5].map((m) => m * unit).find((t) => t * 4 >= top && Number.isInteger(t)) || Math.ceil(top / 4);

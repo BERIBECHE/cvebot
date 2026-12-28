@@ -33,7 +33,7 @@ function login() {
   const msg = h("p", { class: "bad", role: "alert" });
   const input = h("input", { type: "password", id: "password", name: "password", required: true, autocomplete: "current-password" });
   detail.close();
-  app.replaceChildren(h("main", { class: "login", id: "contenu" }, h("h1", {}, "Tournée CVE"), h("p", {}, "Connecte-toi pour voir les failles à traiter."),
+  app.replaceChildren(h("main", { class: "login", id: "contenu" }, h("h1", {}, icon("mark"), h("span", {}, "Tournée "), h("b", {}, "CVE")), h("p", {}, "Connecte-toi pour voir les failles à traiter."),
     h("form", { onsubmit: async (e) => {
       e.preventDefault();
       const button = e.target.querySelector("button"); button.disabled = true; msg.textContent = "";
@@ -48,7 +48,7 @@ function shell() {
   const n = S.view?.todo.length;
   main = h("main", { id: "contenu", tabindex: "-1" });
   app.replaceChildren(h("div", { class: "shell" },
-    h("nav", { class: "rail", "aria-label": "Écrans" }, h("p", { class: "brand" }, "Tournée CVE"),
+    h("nav", { class: "rail", "aria-label": "Écrans" }, h("p", { class: "brand" }, icon("mark"), h("span", {}, "Tournée "), h("b", {}, "CVE")),
       h("ul", {}, Object.entries(SCREENS).map(([k, [label, ic]]) => h("li", {}, h("a", { id: `nav-${k}`, href: `#/${k}`, "aria-current": k === screen && "page" }, icon(ic), h("span", {}, label), k === "a-traiter" && n > 0 && h("b", {}, n))))),
       h("div", { class: "railfoot" }, run && h("a", { href: "#/sante", class: `run ${late ? "bad" : ""}` }, `Bot passé ${age(run)}`),
         h("button", { class: "ghost", id: "theme", onclick: theme }, icon("theme"), h("span", {}, "Thème")),

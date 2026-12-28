@@ -8,10 +8,6 @@ const more = new Map();
 const STEP = 15;
 let remoteOnly = false;
 
-// Une barre par faille : hauteur = CVSS, couleur = gravité
-const strip = (items) => h("span", { class: "strip", "aria-hidden": "true" },
-  items.slice(0, 60).map((c) => h("i", { class: `l${c.level}`, vars: { "--h": `${Math.max(15, (c.cvss || 3) * 10)}%` } })));
-
 function groups(items) {
   const map = new Map();
   for (const c of items) {
@@ -47,7 +43,6 @@ function group({ key, list }, redraw) {
         redraw();
       } }, icon("chevron"), h("span", { class: "gname" }, key),
       h("span", { class: "gcount" }, plural(list.length, "faille"), remote > 0 && `, dont ${remote} à distance sans compte`))),
-      strip(list),
       h("span", { class: "gmax" }, "max ", h("b", {}, score(Math.max(...list.map((c) => c.cvss || 0))))),
       S.view.canAct && h("div", { class: "rowacts" },
         h("button", { onclick: () => markDone(ids, `Tout ce qui concerne ${key} sortira de la liste à traiter.`), "aria-label": `Marquer tout ${key} comme traité` }, "Tout traité"),

@@ -19,6 +19,7 @@ export const h = (tag, props, ...children) => build(document.createElement(tag),
 export const s = (tag, props, ...children) => build(document.createElementNS(SVG, tag), props, children);
 
 const ICONS = {
+  mark: "M4 4h16v16H4zM8 8h8M8 12h5M8 16h8",
   todo: "M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h6",
   search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M16 16l5 5",
   trends: "M4 20V11M10 20V4M16 20v-6M22 20H2",

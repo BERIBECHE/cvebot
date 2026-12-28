@@ -47,6 +47,27 @@ def is_cloud_only(description: str) -> bool:
     return bool(CLOUD_ONLY.search(subject_zone(description)))
 
 
+# « iDRAC Service Module for ESXi », « Spotfire on Kubernetes » : la suite n'est que la plateforme
+PLATFORM = re.compile(r"\s(?:for|on)\s.*$", re.IGNORECASE)
+# Distributions : elles déclarent leur propre nom pour une faille d'un logiciel qu'elles embarquent
+DISTRO = re.compile(r"red hat|debian|ubuntu|canonical|suse|fedora", re.IGNORECASE)
+
+
+def only_mentioned(cve: CVE, products: List["Product"]) -> bool:
+    """Vrai si l'éditeur déclare un tout autre logiciel que les produits suivis reconnus dans le texte.
+
+    Ex. Gitea (« The Debian package parser… »), curl (« using OpenSSL 3… »), Dell iDRAC « for ESXi ».
+    Au moindre doute (rien de déclaré, CPE de la NVD, distribution), faux.
+    """
+    declared = [a for a in cve.affected if a.strip() and "n/a" not in a.lower()]
+    if not products or cve.cpes or not declared or len(declared) < len(cve.affected):
+        return False
+    if any(p.match_cna(cve.source) for p in products) or any(DISTRO.search(a) for a in declared):
+        return False
+    text = " ".join(PLATFORM.sub("", a) for a in declared).lower()
+    return not any(w in text for p in products for w in p.words)
+
+
 def norm(term: str) -> str:
     return re.sub(r"[\s\-]+", "_", term.strip().lower())
 
@@ -78,6 +99,12 @@ class Product:
             for k in self.keywords
             if k.strip()
         ]
+
+    @property
+    def words(self) -> set:
+        """Mots qui trahissent le produit dans un nom déclaré (nom, mots-clés, vendeur CPE)."""
+        text = " ".join([self.name, *self.keywords, *self.cpe]).lower()
+        return {w for w in re.split(r"[^a-z0-9]+", text) if len(w) >= 3}
 
     def match_cpes(self, cpes: Iterable) -> bool:
         for vendor, product in cpes:

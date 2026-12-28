@@ -13,7 +13,7 @@ plusieurs heures avant la NVD, qui sert de complément (CPE précis, scores NVD,
 |---|---|---|
 | 🔴 CRITIQUE | CVE de ta watchlist (ou Microsoft) entrée dans le catalogue **CISA KEV** (exploitée activement) — hors watchlist : digest —, ou watchlist + CVSS ≥ 9 + EPSS ≥ 10 % | immédiat, sonore |
 | 🟠 HAUTE | watchlist + CVSS ≥ 7, ou EPSS ≥ 50 %, **et** urgente : exploitable à distance sans compte, CVSS ≥ 9 ou EPSS ≥ 10 % | immédiat, silencieux ; à partir de 3 dans un même passage, **un seul message récapitulatif** |
-| 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis) | digest du matin |
+| 🟡 MOYENNE | watchlist + CVSS 4–6.9, CVE pas encore scorée, ou HAUTE non urgente (accès local, compte requis, ou produit suivi seulement cité : l’éditeur déclare un autre logiciel) | digest du matin |
 | ⬆️ ESCALADE | une CVE déjà signalée entre dans KEV ou voit son EPSS grimper | immédiat |
 | 📮 cve.org | **source principale** : les CVE dès leur publication par l'éditeur, **avant la NVD** (souvent plusieurs heures) ; les fiches modifiées sont relues (score ajouté par l'éditeur ou la CISA → réévaluation) ; lecture au commit exact (pas de cache GitHub) et reprise après le dernier lot lu : aucun lot sauté ; une CVE publiée il y a plus de 48 h et repérée seulement après coup (CPE ajouté par la NVD) va au digest ; mêmes règles que les CVE NVD, sans doublon quand la NVD les reprend | comme ci-dessus |
 | 🇫🇷 CERT-FR | chaque nouvelle **alerte** CERT-FR ; les **avis** qui touchent ta watchlist | immédiat / digest |

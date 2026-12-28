@@ -225,3 +225,74 @@ def test_web_help_desk_keyword_is_specific(tmp_path):
     b = _bot(tmp_path)
     c = CVE(id="CVE-2026-11", description="The JS Help Desk plugin for WordPress is vulnerable to XSS")
     assert "SolarWinds" not in [p.name for p in b.watchlist.match(c)]
+
+
+# ---------------------------------------------------------------- produit suivi seulement cité
+def _seen(desc, affected, **kw):
+    kw = {"cvss": 9.1, "cvss_vector": RCE_NET, "epss": 0.003, **kw}
+    return CVE(id="CVE-2026-20", description=desc, affected=affected, **kw)
+
+
+GITEA = ("The Debian package parser read every control.tar member of an uploaded package", ["Gitea Gitea"])
+CURL = ("When performing transfers using OpenSSL 3 providers, libcurl can cache a CA store", ["curl curl"])
+IDRAC = ("Dell iDRAC Service Module (iSM), versions prior to 6.2.0.0, contains a Heap-based Buffer Overflow",
+         ["Dell iDRAC Service Module for Windows", "Dell iDRAC Service Module for ESXi"])
+
+
+@pytest.mark.parametrize("case,label", [(GITEA, "Gitea"), (CURL, "curl"), (IDRAC, "Dell iDRAC Service Module for ESXi")])
+def test_mentioned_product_goes_to_digest_with_real_name(tmp_path, case, label):
+    b = _bot(tmp_path)
+    c = _seen(*case)
+    p = b.watchlist.match(c)
+    assert p and b.level_for(c, p) == Level.MEDIUM
+    ins = build(c, p)
+    assert ins.label == label
+    assert "openssl version" not in ins.check  # pas la commande du produit seulement cité
+
+
+def test_mentioned_product_never_hides_critical(tmp_path):
+    b = _bot(tmp_path)
+    c = _seen(*IDRAC, epss=0.2)
+    assert b.level_for(c, b.watchlist.match(c)) == Level.CRITICAL
+    c = _seen(*IDRAC, kev={"cveID": "CVE-2026-20"})
+    assert b.level_for(c, b.watchlist.match(c)) == Level.CRITICAL
+
+
+@pytest.mark.parametrize("desc,affected", [
+    ("In the Linux kernel, the following vulnerability has been resolved: dlm: fix", ["Linux Linux"]),
+    ("A flaw was found in OpenSSH. It allows", ["Red Hat Red Hat Enterprise Linux 9"]),  # distribution
+    ("A flaw was found in OpenSSH. It allows", ["n/a n/a"]),
+    ("A flaw was found in OpenSSH. It allows", []),
+    ("HAProxy before 3.4.8 allows a crash", ["HAProxy HAProxy", "HAProxy HAProxy Kubernetes Ingress Controller"]),
+    ("A vulnerability in Veeam Agent allows", ["Veeam Agent for Microsoft Windows"]),
+])
+def test_real_product_still_alerts(tmp_path, desc, affected):
+    b = _bot(tmp_path)
+    c = _seen(desc, affected)
+    p = b.watchlist.match(c)
+    assert p and b.level_for(c, p) == Level.HIGH
+
+
+@pytest.mark.parametrize("desc,affected,label", [
+    ("A flaw in password reset handling in the Ops Manager login service", ["MongoDB Ops Manager"], "MongoDB Ops Manager"),
+    ("HAProxy before 3.4.8 allows a crash", ["HAProxy HAProxy", "HAProxy HAProxy Kubernetes Ingress Controller"],
+     "HAProxy Kubernetes Ingress Controller"),
+    ("A user with the Editor role can move a dashboard", ["Grafana Grafana OSS", "Grafana Grafana Enterprise"], "Grafana"),
+    ("An issue was addressed. This issue is fixed in iOS 27.3, macOS Tahoe 26.7.4.", ["Apple iOS and iPadOS", "Apple macOS"], "macOS"),
+])
+def test_label_uses_declared_product(tmp_path, desc, affected, label):
+    b = _bot(tmp_path)
+    c = _seen(desc, affected)
+    assert build(c, b.watchlist.match(c)).label == label
+
+
+@pytest.mark.parametrize("desc,cwes,key", [
+    ("Missing authentication allows an attacker to bypass administrator authentication", ["CWE-306"], "auth"),
+    ("A denial-of-service issue was addressed with improved input validation.", [], "dos"),
+    ("An inefficient regular expression in Ops Manager", ["CWE-1333"], "dos"),
+    ("An app may be able to break out of its sandbox.", [], "bypass"),
+    ("A crafted beacon makes the walk read up to 1020 bytes past the end of the buffer.", [], "mem"),
+])
+def test_impact_no_longer_vague(desc, cwes, key):
+    from cvebot.insights import classify
+    assert classify(desc, cwes)[0] == key

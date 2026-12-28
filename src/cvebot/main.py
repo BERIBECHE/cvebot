@@ -38,7 +38,7 @@ from .formatter import (
 )
 from .insights import build as build_insight
 from .insights import Insight, classify
-from .matcher import Product, Watchlist, is_cloud_only
+from .matcher import Product, Watchlist, is_cloud_only, only_mentioned
 from .models import CVE, Level
 from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
@@ -167,6 +167,8 @@ class Bot:
         if level == Level.HIGH and cna in ("Fortinet", "Cisco") and self.watchlist.find(cna):
             # Déjà annoncée par l'avis Fortinet / Cisco (flux PSIRT) : pas une seconde alerte via la NVD
             return Level.MEDIUM
+        if level == Level.HIGH and (cve.epss or 0) < th["critical_epss"] and only_mentioned(cve, products):
+            return Level.MEDIUM  # produit suivi seulement cité (Gitea qui lit des paquets Debian…) : digest
         if level == Level.HIGH and not is_urgent(cve.cvss, cve.cvss_vector, cve.epss, th):
             return Level.MEDIUM
         if level == Level.HIGH and "microsoft.com" in cve.source and not self.state.is_muted("Microsoft"):

@@ -8,13 +8,14 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .knowledge import check_version, priority, shield
+from .matcher import only_mentioned
 
 # (clé, emoji, libellé, CWE, motif dans la description anglaise) — par ordre de gravité
 IMPACTS: List[Tuple[str, str, str, set, str]] = [
     ("rce", "💥", "exécution de code", {"CWE-94", "CWE-95", "CWE-502", "CWE-1336"},
      r"remote code execution|arbitrary code|execute (arbitrary )?(code|commands)|code execution|\brce\b"),
     ("auth", "🔓", "contournement d'authentification", {"CWE-287", "CWE-288", "CWE-290", "CWE-306", "CWE-1390", "CWE-640", "CWE-940"},
-     r"authentication bypass|bypass(es|ing)? (the )?authentication|without authentication|improper authentication"),
+     r"authentication bypass|bypass(es|ing)? (the |administrator |admin |user )?authentication|missing authentication|without authentication|improper authentication"),
     ("cmd", "💉", "injection de commandes", {"CWE-77", "CWE-78", "CWE-88"}, r"command injection|os command|argument injection"),
     ("sqli", "💉", "injection SQL", {"CWE-89"}, r"sql injection"),
     ("query", "💉", "injection de requête", {"CWE-943", "CWE-90", "CWE-74"}, r"query injection|nosql injection|ldap injection"),
@@ -24,18 +25,18 @@ IMPACTS: List[Tuple[str, str, str, set, str]] = [
     ("path", "📂", "accès à des fichiers", {"CWE-22", "CWE-23", "CWE-36", "CWE-73"},
      r"path traversal|directory traversal|arbitrary file (read|write|deletion|upload)"),
     ("mem", "🧠", "corruption mémoire", {"CWE-787", "CWE-416", "CWE-122", "CWE-121", "CWE-119", "CWE-125", "CWE-415", "CWE-190"},
-     r"buffer overflow|use[- ]after[- ]free|out[- ]of[- ]bounds|memory corruption|double free|heap overflow"),
+     r"buffer overflow|use[- ]after[- ]free|out[- ]of[- ]bounds|memory corruption|double free|heap overflow|past the (end|buffer)|dereferences? the freed"),
     ("info", "📤", "fuite d'informations", {"CWE-200", "CWE-209", "CWE-532", "CWE-312", "CWE-319", "CWE-359"},
      r"information disclosure|sensitive information|disclose|leak|exposure of"),
-    ("dos", "🛑", "déni de service", {"CWE-400", "CWE-770", "CWE-835", "CWE-674", "CWE-476", "CWE-617", "CWE-401", "CWE-409"},
-     r"denial of service|deny service|\bdos\b|crash|resource exhaustion|infinite loop"),
+    ("dos", "🛑", "déni de service", {"CWE-400", "CWE-770", "CWE-835", "CWE-674", "CWE-476", "CWE-617", "CWE-401", "CWE-409", "CWE-405", "CWE-690", "CWE-772", "CWE-789", "CWE-833", "CWE-834", "CWE-1333"},
+     r"denial[- ]of[- ]service|deny service|\boom[- ]killed|loop forever|\bdos\b|crash|resource exhaustion|infinite loop"),
     ("xss", "🧩", "script intersite (XSS)", {"CWE-79", "CWE-80"}, r"cross[- ]site scripting|\bxss\b"),
     ("csrf", "🎯", "requête forgée (CSRF)", {"CWE-352"}, r"cross[- ]site request forgery|\bcsrf\b"),
     ("tls", "🔐", "certificat accepté à tort", {"CWE-295", "CWE-296", "CWE-297", "CWE-599"},
      r"certificate (validation|verification)|hostname verification|accept a certificate|invalid certificate"),
     ("spoof", "🎭", "usurpation", set(), r"spoofing"),
     ("bypass", "🚧", "contournement de sécurité", {"CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-639", "CWE-732", "CWE-648", "CWE-178"},
-     r"security feature bypass|bypass|unauthori[sz]ed access|improper access control|missing authorization"),
+     r"security feature bypass|bypass|break out of its sandbox|sandbox escape|unauthori[sz]ed access|improper access control|missing authorization"),
 ]
 DEFAULT_IMPACT = ("vuln", "⚠️", "vulnérabilité")
 
@@ -255,6 +256,25 @@ def declared_product(affected: Sequence[str]) -> str:
     return name if len(name) <= 45 else ""
 
 
+def label_from_vendor(cve, products: Sequence, label: str) -> str:
+    """Nom déclaré par l'éditeur quand la description ne nomme pas le produit suivi, ou ne fait que le citer.
+
+    « Bases de données » → « MongoDB Ops Manager », « OpenSSL » → « curl ».
+    """
+    if not products or cve.cpes or cve.kev or not cve.affected:
+        return label
+    if not only_mentioned(cve, products) and any(p.match_subject(cve.description) for p in products):
+        return label
+    matching = [a for a in cve.affected if any(p.match_subject(a) for p in products)]
+    for name in map(lambda a: declared_product([a]), matching + list(cve.affected)):
+        low, known = name.lower(), label.lower()
+        if low.endswith(known) or (low.startswith(known) and len(cve.affected) > 1):
+            return label  # « Apple macOS » → « macOS » ; « Grafana OSS » et « Enterprise » → « Grafana »
+        if name:
+            return name
+    return label
+
+
 def build(
     cve,
     products: Sequence = (),
@@ -269,6 +289,8 @@ def build(
     remote_unauth = remote and (v.get("PR") == "N" or v.get("Au") == "N")
     key, emoji, impact = classify(desc_en, cve.cwes, remote)
     lab = label or product_label(cve.cpes, desc_en, products, cve.kev)
+    if not label:
+        lab = label_from_vendor(cve, products, lab)
     tag = lab
     named = declared_product(cve.affected)
     if named and not label and lab == UNIDENTIFIED:
@@ -313,6 +335,8 @@ def build(
         action = "pas encore de correctif référencé : surveiller l'éditeur"
     action = action[0].upper() + action[1:]
 
+    if only_mentioned(cve, products):
+        products = ()  # ni la commande de version ni la protection du produit cité ne conviennent
     family = products[0].name if products else ("Microsoft Windows" if "windows" in lab.lower() else "")
     tags = [product_tag(tag)]
     if level_word:

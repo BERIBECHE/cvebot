@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["cdg1"],
+  "functions": {
+    "app.py": {
+      "includeFiles": "{src/cvebot/web/static/**,config/watchlist.yml}",
+      "excludeFiles": "{tests/**,state/**,docs/**}"
+    }
+  }
+}

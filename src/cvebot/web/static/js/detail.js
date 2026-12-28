@@ -1,0 +1,85 @@
+// Fiche d'une CVE, en panneau au-dessus de l'écran courant
+import { h, icon, day, link, name, percent, score } from "./dom.js";
+import { S, act, api } from "./store.js";
+import { DUE, markDone, mute, sev } from "./rows.js";
+
+const root = document.getElementById("panel");
+let current = null;
+let detail = null;
+let error = null;
+
+export function close() { current = detail = error = null; root.replaceChildren(); document.body.classList.remove("with-panel"); }
+
+export async function open(id) {
+  if (current === id) return;
+  current = id; detail = error = null;
+  document.body.classList.add("with-panel");
+  draw();
+  document.getElementById("cve-title")?.focus();
+  try {
+    const { data } = await api("GET", `/api/cve/${id}`);
+    if (current === id) detail = data;
+  } catch (e) { if (current === id) error = e.message; }
+  if (current === id) draw();
+}
+
+export function draw() {
+  if (!current || !S.view) return;
+  const keep = document.getElementById("version-box"); // une version saisie survit à la mise à jour
+  const focused = document.activeElement?.id;
+  const top = root.firstChild?.scrollTop || 0;
+  root.replaceChildren(view(keep));
+  root.firstChild.scrollTop = top;
+  if (focused && root.contains(document.getElementById(focused))) document.getElementById(focused).focus({ preventScroll: true });
+}
+
+function versionForm(id) {
+  const out = h("div", { role: "status" });
+  return h("section", { id: "version-box", "data-for": id }, h("h3", {}, "Ma version est-elle touchée ?"),
+    h("form", { class: "inline", onsubmit: async (e) => {
+      e.preventDefault();
+      const version = e.target.elements.version.value.trim();
+      out.replaceChildren(h("p", {}, "Vérification…"));
+      try {
+        const { data } = await api("POST", "/api/check-version", { cve: id, version });
+        const title = { affected: `${version} est touchée`, safe: `${version} n'est pas touchée`, unknown: `Impossible de trancher pour ${version}` }[data.status];
+        out.replaceChildren(h("div", { class: `verdict ${data.status}` }, h("strong", {}, title), h("p", {}, data.message), data.status !== "safe" && data.action && h("p", {}, data.action)));
+      } catch (x) { out.replaceChildren(h("p", { class: "bad" }, x.message)); }
+    } }, h("label", { class: "field" }, "Version installée", h("input", { id: "version", name: "version", required: true, maxlength: 60, pattern: "[vV]?\\d+(\\.\\d+){1,6}", title: "Des chiffres séparés par des points, par exemple 2.4.1", placeholder: "2.4.1", autocomplete: "off" })), h("button", {}, "Vérifier")),
+    out, h("p", { class: "hint" }, "La version n'est ni enregistrée ni publiée."));
+}
+
+function view(keep) {
+  const id = current;
+  const c = S.view.byId.get(id);
+  const d = detail;
+  const base = d || c;
+  const level = c?.level || d?.level;
+  const kev = d ? d.exploited || c?.kev : c?.kev;
+  const muted = c && S.view.isMuted(c);
+  const fact = (k, v) => v && [h("dt", {}, k), h("dd", {}, v)];
+  const now = d ? d.priority : "";
+  const action = (d?.action || c?.fix || "").replace(DUE, "");
+  return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
+    h("div", { class: "sheethead" }, h("code", {}, id), h("a", { class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la fiche" }, icon("close"))),
+    h("h2", { id: "cve-title", tabindex: "-1" }, base ? `${d ? d.label : name(c)}${base.impact ? ` : ${base.impact}` : ""}` : id),
+    base && h("p", { class: "meta" }, sev(level), h("span", {}, `CVSS ${score(base.cvss)}`), kev && h("strong", { class: "kev" }, "Exploitée"),
+      c?.handled_at && h("span", { class: "state" }, "Traitée"), muted && h("span", { class: "state" }, "En sourdine"), c?.pending && h("span", { class: "state wait" }, "en attente du bot"),
+      d && !d.tracked && h("span", { class: "state" }, "hors watchlist")),
+    c && S.view.canAct && h("div", { class: "actions" },
+      c.handled_at ? h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir") : h("button", { id: "d-done", class: "primary", onclick: () => markDone([id]) }, "Marquer traité"),
+      c.muted_until && muted ? h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") : h("button", { id: "d-mute", onclick: () => mute([id], id) }, "Sourdine")),
+    error && h("p", { class: "bad", role: "alert" }, `Fiche complète indisponible : ${error}`),
+    !d && !error && h("p", { class: "loading", role: "status" }, "Lecture de la fiche sur cve.org…"),
+    base && h("section", { class: "do" }, h("h3", {}, "À faire"), h("dl", { class: "facts" },
+      fact("Quand", now && now[0].toUpperCase() + now.slice(1)), fact("Quoi", action), fact("En attendant", d?.shield), fact("Échéance CISA", d?.kev?.due_date && day(d.kev.due_date)),
+      d?.kev?.ransomware && fact("Attention", "utilisée par des ransomwares"),
+      fact("Versions touchées", d?.versions.length > 0 && d.versions.join(" ; ")), fact("Lire ta version", d?.check && h("code", {}, d.check)))),
+    d?.version_check && (keep?.dataset.for === id ? keep : versionForm(id)),
+    base && h("section", {}, h("h3", {}, "Description"), h("p", { class: "desc", lang: base.lang }, d ? d.description : c.desc),
+      d && d.lang === "fr" && d.description_en && h("details", {}, h("summary", {}, "Texte original en anglais"), h("p", { lang: "en" }, d.description_en))),
+    d && h("section", {}, h("h3", {}, "Détails techniques"), h("dl", { class: "facts" },
+      fact("Accès", d.access), fact("Exploit public", d.exploit_public ? "oui" : "aucun connu"), fact("Probabilité d'exploitation", d.epss != null && percent(d.epss)),
+      fact("CWE", d.cwes.join(", ")), fact("Vecteur", d.cvss_vector && h("code", { class: "wrap" }, d.cvss_vector)), fact("Publiée le", d.published && day(d.published)), fact("Modifiée le", d.modified && day(d.modified)))),
+    d?.links.length > 0 && h("section", {}, h("h3", {}, "Liens"), h("ul", { class: "links" }, d.links.map((l) => h("li", {}, link(l.url, l.label))))));
+}

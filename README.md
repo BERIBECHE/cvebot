@@ -169,6 +169,31 @@ Sur GitHub Actions le bot n'est pas actif en permanence : les commandes sont lue
 
 Seul le chat configuré dans `TELEGRAM_CHAT_ID` peut piloter le bot.
 
+## Interface web
+
+En plus de Telegram, un tableau de bord lit l'état publié par le bot. Contrat d'API : `docs/web-api.md`.
+
+```bash
+.venv/bin/pip install -r requirements.txt
+PYTHONPATH=src .venv/bin/python -m cvebot.web     # puis http://127.0.0.1:8787
+```
+
+En local, il n'est accessible que depuis ta machine, sans mot de passe, et utilise la connexion de `gh`.
+
+**Boutons (Traité, Sourdine, watchlist…)** : chaque action est un fichier déposé dans un dépôt **privé**
+`cvebot-actions`, que le bot applique au passage suivant. Sans ce dépôt, l'interface reste en lecture seule.
+
+1. Créer le dépôt : `gh repo create cvebot-actions --private --add-readme`
+2. Créer un *fine-grained token* limité à **ce seul dépôt**, permission **Contents : Read and write**.
+3. Le donner au bot : `gh secret set ACTIONS_TOKEN -R <compte>/cvebot`
+
+**Mise en ligne sur Vercel** : dans les réglages du projet, définir `STATE_REPO`, `ACTIONS_REPO`, `ACTIONS_TOKEN`,
+`WEB_PASSWORD_HASH` (sortie de `python -m cvebot.web hash-password`) et `WEB_SESSION_SECRET`
+(`openssl rand -hex 32`), activer **Deployment Protection → Vercel Authentication → All Deployments**, puis
+déployer avec `npx vercel --prod`. Sans mot de passe configuré, l'API refuse tout accès. Ne pas relier Vercel au
+dépôt Git : la branche `state`, réécrite à chaque passage, pourrait déclencher un déploiement à chaque fois.
+Un changement de `config/watchlist.yml` demande un nouveau déploiement.
+
 ## Personnaliser la watchlist
 
 `config/watchlist.yml` contient ~45 familles de produits (OS, pare-feux, VPN, virtualisation,

@@ -1,17 +1,19 @@
 // Fiche d'une CVE, en panneau au-dessus de l'écran courant
-import { h, icon, day, link, name, percent, score } from "./dom.js";
+import { h, icon, day, link, name, percent, plural, score } from "./dom.js";
 import { S, act, api } from "./store.js";
-import { DUE, markDone, mute, sev } from "./rows.js";
+import { DUE } from "./deadline.js";
+import { markDone, mute, sev } from "./rows.js";
 
 const root = document.getElementById("panel");
 let current = null;
 let detail = null;
 let error = null;
 let tour = null;
+let over = false; // revue arrivée au bout : le bilan remplace la fiche
 const app = document.getElementById("app");
 
 export function close() {
-  current = detail = error = tour = null;
+  current = detail = error = tour = null; over = false;
   root.replaceChildren();
   app.inert = false;
   document.body.classList.remove("with-panel");
@@ -23,24 +25,71 @@ export function review(list) {
   location.hash = `#/cve/${tour[0]}`;
 }
 
+// Une faille est décidée si elle est traitée ou en sourdine ; l'état confirmé et la file font foi
+const fate = (id) => { const c = S.view.byId.get(id); return !c ? "" : c.handled_at ? "done" : S.view.isMuted(c) ? "mute" : ""; };
+
+// En revue : applique la décision puis avance. Faux hors revue, l'appelant agit alors lui-même.
+export function decide(type) {
+  if (!tour || over || !current) return false;
+  const id = current;
+  if (fate(id)) { advance(); return true; }
+  (type === "done" ? markDone([id]) : mute([id], id)).then((ok) => { if (ok && tour && current === id) advance(); });
+  return true;
+}
+
+function advance() {
+  const at = tour.indexOf(current);
+  const next = tour.slice(at + 1).find((id) => !fate(id));
+  if (next) return go(next);
+  over = true;
+  root.replaceChildren(); draw();
+  document.getElementById("cve-title")?.focus({ preventScroll: true });
+}
+
+function go(id) {
+  history.replaceState(null, "", `#/cve/${id}`);
+  if (over) { over = false; current = null; }
+  open(id);
+}
+
 export function step(delta) {
   if (!current) return false;
+  if (over) { if (delta < 0) go(current); return true; }
   const ids = tour || [...app.querySelectorAll("[data-row]")].map(r => r.dataset.row);
   const index = ids.indexOf(current);
   const id = ids[index + delta];
   if (index >= 0 && id) {
-    history.replaceState(null, "", `#/cve/${id}`);
-    open(id);
+    go(id);
   }
   return true;
 }
 
+const tally = () => ["done", "mute", ""].map((f) => tour.filter((id) => fate(id) === f).length);
+
 function controls(id) {
   const n = tour.indexOf(id);
+  const [done, muted] = tally();
   return h("div", { class:"review", role:"group", "aria-label":"Revue des failles" },
     h("button", { id:"prev", disabled:n===0, onclick:()=>step(-1), "aria-label":"Précédente (k)" }, icon("chevron")),
-    h("span", {role:"status"}, `Revue ${n+1} / ${tour.length}`),
+    h("span", {role:"status"}, `Revue ${n+1} / ${tour.length}`, done + muted > 0 && h("small", {}, `${plural(done + muted, "décidée")}`)),
     h("button", { id:"next", disabled:n===tour.length-1, onclick:()=>step(1), "aria-label":"Suivante (j)" }, icon("chevron")));
+}
+
+// Un trait par faille : plein = traitée, creux = sourdine, haut = fiche ouverte
+const progress = (id) => h("div", { class: "progress", "aria-hidden": "true" }, tour.map((k) => h("i", { class: `${fate(k)}${k === id ? " here" : ""}` })));
+
+function bilan() {
+  const [done, muted, left] = tally();
+  const rest = tour.filter((id) => !fate(id));
+  return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
+    h("div", { class: "sheethead" }, h("span", {}, "Bilan de la revue"), h("a", { id: "sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la revue" }, icon("close"))),
+    h("h2", { id: "cve-title", tabindex: "-1" }, left ? `Il reste ${plural(left, "faille")} à décider` : "Tout est décidé"),
+    progress(null),
+    h("ul", { class: "tally" }, [[done, "traitée"], [muted, "en sourdine", "en sourdine"], [left, "laissée"]].map(([n, one, many = one + "s"]) => h("li", {}, h("strong", {}, n), n > 1 ? many : one))),
+    done + muted > 0 && h("p", { class: "hint" }, "Le bot applique tes choix à son prochain passage. Tu peux les annuler dans Santé d'ici là."),
+    h("div", { class: "actions" },
+      left > 0 && h("button", { id: "again", class: "primary", onclick: () => { tour = rest; go(rest[0]); } }, icon("play"), `Revoir ${left > 1 ? `les ${left} laissées` : "la faille laissée"}`),
+      h("button", { id: "end", onclick: () => { location.hash = S.back || "#/a-traiter"; } }, "Revenir à la liste")));
 }
 
 root.addEventListener("click", e => {
@@ -71,6 +120,11 @@ export function draw() {
   const english = same && root.querySelector("details[open]");
   const caret = same && focused === "version" && [document.activeElement.selectionStart,document.activeElement.selectionEnd];
   const top = root.firstChild?.scrollTop || 0;
+  if (over) {
+    root.replaceChildren(bilan());
+    if (focused && focused !== "cve-title") document.getElementById(focused)?.focus({ preventScroll: true });
+    return;
+  }
   root.replaceChildren(view(keep));
   if (english) root.querySelector("details")?.setAttribute("open","");
   root.firstChild.scrollTop = top;
@@ -113,10 +167,11 @@ function view(keep) {
   return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
     h("div", { class: "sheethead" }, h("code", {}, id), tour && controls(id), h("a", { id:"sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la fiche" }, icon("close"))),
     h("h2", { id: "cve-title", tabindex: "-1" }, base ? `${d ? d.label : name(c)}${base.impact ? ` : ${base.impact}` : ""}` : id),
+    tour && progress(id),
     base && h("p", { class: "meta" }, sev(level), h("span", {}, `CVSS ${score(base.cvss)}`), kev && h("strong", { class: "kev" }, "Exploitée"),
       c?.handled_at && h("span", { class: "state" }, "Traitée"), muted && h("span", { class: "state" }, "En sourdine"), c?.pending && h("span", { class: "state wait" }, "en attente du bot"),
       d && !d.tracked && h("span", { class: "state" }, "produit non suivi")),
-    c && S.view.canAct && h("div", { class: "actions" },
+    !tour && c && S.view.canAct && h("div", { class: "actions" },
       c.handled_at ? h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir") : h("button", { id: "d-done", class: "primary", onclick: () => markDone([id]) }, "Marquer traité"),
       c.muted_until && muted ? h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") : h("button", { id: "d-mute", onclick: () => mute([id], id) }, "Sourdine")),
     error && h("p", { class: "bad", role: "alert" }, `Fiche complète indisponible : ${error}`),
@@ -131,6 +186,13 @@ function view(keep) {
       d && d.lang === "fr" && d.description_en && h("details", {}, h("summary", {id:"english"}, "Texte original en anglais"), h("p", { lang: "en" }, d.description_en))),
     d && h("section", {}, h("h3", {}, "Détails techniques"), h("dl", { class: "facts" },
       fact("Accès", d.access), fact("Exploit public", d.exploit_public ? "oui" : "aucun connu"), fact("Probabilité d'exploitation", d.epss != null && percent(d.epss)),
-      fact("CWE", d.cwes.join(", ")), fact("Vecteur", d.cvss_vector && h("code", { class: "wrap" }, d.cvss_vector)), fact("Publiée le", d.published && day(d.published)), fact("Modifiée le", d.modified && day(d.modified)))),
-    d?.links.length > 0 && h("section", {}, h("h3", {}, "Liens"), h("ul", { class: "links" }, d.links.map((l) => h("li", {}, link(l.url, l.label))))));
+      fact("CWE", d.cwes.join(", ")), fact("Vecteur", d.cvss_vector && h("code", { class: "wrap" }, d.cvss_vector)), fact("Signalée le", c?.ts && day(c.ts)), fact("Publiée le", d.published && day(d.published)), fact("Modifiée le", d.modified && day(d.modified)))),
+    d?.links.length > 0 && h("section", {}, h("h3", {}, "Liens"), h("ul", { class: "links" }, d.links.map((l) => h("li", {}, link(l.url, l.label))))),
+    tour && c && h("div", { class: "decide", role: "group", "aria-label": "Décision" },
+      S.view.canAct && !fate(id) && [
+        h("button", { id: "d-done", class: "primary", title: "Raccourci : t", onclick: () => decide("done") }, icon("check"), "Traité"),
+        h("button", { id: "d-mute", title: "Raccourci : s", onclick: () => decide("mute") }, icon("bell"), "Sourdine")],
+      S.view.canAct && fate(id) === "done" && h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir"),
+      S.view.canAct && fate(id) === "mute" && c.muted_until && h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver"),
+      h("button", { id: "d-skip", class: "skipto", onclick: advance }, fate(id) ? "Suivante" : "Plus tard", icon("chevron"))));
 }

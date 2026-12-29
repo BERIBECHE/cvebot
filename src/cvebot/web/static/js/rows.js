@@ -1,6 +1,8 @@
 // Ligne de faille, sélection et actions : communs à « À traiter » et « Explorer »
 import { h, icon, ask, age, name, score, plural, LEVELS } from "./dom.js";
 import { S, act, countLabel } from "./store.js";
+import { DUE, dueChip, dueOf } from "./deadline.js";
+import { isNew } from "./visit.js";
 
 export const selection = new Set();
 let bar = null;
@@ -8,21 +10,23 @@ let bar = null;
 export const sev = (level) => h("span", { class: `sev l${level}` }, LEVELS[level]);
 
 export async function markDone(ids, what = "") {
-  if (!ids.length) return;
+  if (!ids.length) return false;
   if (ids.length > 10 && !(await ask(`Marquer ${countLabel(ids)} comme traitées ?`,
-    h("p", {}, what || "Elles sortiront de la liste à traiter et du Top 3 du digest."), [["Marquer traitées", true, "primary"]]))) return;
+    h("p", {}, what || "Elles sortiront de la liste à traiter et du Top 3 du digest."), [["Marquer traitées", true, "primary"]]))) return false;
   clear();
   act("done", ids, null, `${countLabel(ids)} ${ids.length > 1 ? "traitées" : "traitée"}`);
+  return true;
 }
 
 export async function mute(targets, what) {
-  if (!targets.length) return;
+  if (!targets.length) return false;
   const days = await ask(`Mettre en sourdine ${what || countLabel(targets)}`,
     h("p", {}, "Plus d'alerte pendant cette durée, même si la situation s'aggrave."),
     [["7 jours", 7], ["30 jours", 30], ["90 jours", 90]]);
-  if (!days) return;
+  if (!days) return false;
   clear();
   act("mute", targets, days, `Sourdine de ${days} jours`);
+  return true;
 }
 
 export function clear() {
@@ -59,19 +63,14 @@ export function toggle(ids, on) {
   drawBar();
 }
 
-// « … (échéance CISA : 2026-12-19) » : la date est sortie de la phrase pour se voir
-export const DUE = /\s*\(échéance CISA : (\d{4}-\d{2}-\d{2})\)/;
-function dueChip(date) {
-  const late = new Date(`${date}T23:59:59`) < new Date();
-  const when = new Date(date).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  return h("strong", { class: late ? "due late" : "due" }, icon("clock"), late ? `CISA : retard depuis le ${when}` : `CISA : avant le ${when}`);
-}
+// Phrase passe-partout de la CISA : dite une fois en tête de section, pas sur chaque ligne
+const GENERIC = /^Appliquer le correctif de l'éditeur, ou cesser/;
 
 export function row(c, { fix = true, kev = true } = {}) {
-  const due = c.fix.match(DUE)?.[1];
+  const due = dueOf(c);
   const muted = S.view.isMuted(c);
   const can = S.view.canAct;
-  const action = fix && c.fix.replace(DUE, "");
+  const action = fix && (kev || !GENERIC.test(c.fix)) && c.fix.replace(DUE, "");
   return h("li", { class: `row l${c.level}`, "data-id": c.id },
     can && h("label", { class: "pick" }, h("input", { type: "checkbox", id: `sel-${c.id}`, "data-sel": c.id, checked: selection.has(c.id),
       "aria-label": `Sélectionner ${c.id}`, onchange: (e) => toggle([c.id], e.target.checked) })),
@@ -80,9 +79,10 @@ export function row(c, { fix = true, kev = true } = {}) {
       h("a", { href: `#/cve/${c.id}`, id: `row-${c.id}`, "data-row": c.id }, h("span", { class: "title" }, name(c)), " ", c.impact && h("span", {class:"impact"}, c.impact)),
       h("p", { class: "meta" }, h("code", {}, c.id),
         c.kev && kev && h("strong", { class: "kev" }, "Exploitée"),
+        isNew(c) && h("span", { class: "new" }, "Nouvelle"),
         due && !c.handled_at && dueChip(due),
         c.remote && h("span", {}, icon("remote"), "À distance sans compte"),
-        h("span", {}, age(c.ts)),
+        (kev || !due) && h("span", {}, age(c.ts)), // avec une échéance, la date du signalement est dans la fiche
         c.handled_at && h("span", { class: "state" }, "Traitée"),
         muted && h("span", { class: "state" }, "En sourdine"),
         c.pending && h("span", { class: "state wait" }, "en attente du bot")),

@@ -2,6 +2,7 @@
 import { h, icon, plain, name, plural } from "./dom.js";
 import { S } from "./store.js";
 import { review } from "./detail.js";
+import { BUCKETS } from "./deadline.js";
 
 export function palette(screens, theme, help) {
   if (!S.session?.authenticated || !S.view || document.querySelector("dialog[open],.sheet")) return;
@@ -15,8 +16,10 @@ export function palette(screens, theme, help) {
     answers, status);
   const go = path => () => { location.hash = `#/${path}`; };
   const exploited = S.view.todo.filter(c => c.kev);
+  const late = S.view.todo.filter(BUCKETS.late[1]);
   const actions = [
     ...(exploited.length ? [["Revue des failles exploitées", "play", () => review(S.view.todo.filter(c => c.kev)), `${exploited.length} fiches`]] : []),
+    ...(late.length ? [["Échéances CISA dépassées", "clock", go("a-traiter?due=late"), plural(late.length, "faille")]] : []),
     ["Failles à distance sans compte", "remote", go("a-traiter?rem=1"), "À traiter"],
     ...Object.entries(screens).map(([path,[label,ic]]) => [label,ic,go(path),"Écran"]),
     ["Changer de thème", "theme", theme, "Commande"],

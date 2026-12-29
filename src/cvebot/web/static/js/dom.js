@@ -34,6 +34,7 @@ const ICONS = {
   watch: "M12 5C6 5 2 12 2 12s4 7 10 7 10-7 10-7-4-7-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   health: "M2 12h5l3-8 4 16 3-8h5",
   theme: "M12 3a9 9 0 1 0 0 18V3",
+  copy: "M9 8h11v13H9zM15 8V3H4v13h5",
   close: "M5 5l14 14M19 5L5 19",
   chevron: "M9 5l7 7-7 7",
   out: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",

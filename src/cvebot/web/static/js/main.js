@@ -8,6 +8,8 @@ import * as trends from "./screens/trends.js";
 import * as watchlist from "./screens/watchlist.js";
 import * as health from "./screens/health.js";
 import { palette } from "./quick.js";
+import * as visit from "./visit.js";
+import * as swipe from "./swipe.js";
 
 const SCREENS = {
   "a-traiter": ["À traiter", "todo", todo], explorer: ["Explorer", "search", explorer], tendances: ["Tendances", "trends", trends],
@@ -70,6 +72,7 @@ function shell() {
 function draw() {
   if (!S.session) return;
   if (!S.session.authenticated) return document.querySelector(".login") ? undefined : login();
+  visit.touch();
   const el = document.activeElement;
   const inApp = app.contains(el) && el.id;
   const caret = inApp && el.selectionStart != null && el.type !== "number" ? [el.selectionStart, el.selectionEnd] : null;
@@ -129,7 +132,7 @@ function route() {
   }
   const from = location.hash;
   const next = Object.hasOwn(SCREENS, first) ? first : "a-traiter";
-  const opened = document.querySelector("#panel code")?.textContent;
+  const opened = document.querySelector("#panel .sheet") && (document.querySelector("#panel code")?.textContent || "fin");
   const same = next === screen && query === params;
   S.back = Object.hasOwn(SCREENS, first) ? from : "#/a-traiter";
   detail.close();
@@ -143,7 +146,7 @@ function route() {
   if (!opened && main) main.focus({ preventScroll: true });
 }
 
-const HELP = [["/", "Rechercher"], ["j / k", "Faille suivante / précédente"], ["Entrée", "Ouvrir la fiche"], ["t", "Marquer traitée"], ["s", "Mettre en sourdine"], ["Échap", "Fermer la fiche"], ["?", "Cette aide"]];
+const HELP = [["/", "Rechercher"], ["j / k", "Faille suivante / précédente"], ["Entrée", "Ouvrir la fiche"], ["t", "Marquer traitée (et passer à la suivante en revue)"], ["s", "Mettre en sourdine"], ["Échap", "Fermer la fiche"], ["?", "Cette aide"]];
 HELP.unshift(["⌘ / Ctrl + K", "Recherche rapide"]);
 function help() {
   ask("Raccourcis clavier", h("dl", { class:"facts" }, HELP.map(([k,t]) => [h("dt",{},h("kbd",{},k)),h("dd",{},t)])), []);
@@ -166,8 +169,8 @@ addEventListener("keydown", (e) => {
     if (detail.step(e.key === "j" ? 1 : -1)) return;
     const target = rows[e.key === "j" ? at + 1 : Math.max(0, at - 1)];
     target?.focus(); target?.scrollIntoView({ block: "nearest" });
-  } else if (e.key === "t" && S.view.canAct && S.view.byId.has(id)) markDone([id]);
-  else if (e.key === "s" && S.view.canAct && S.view.byId.has(id)) mute([id], id);
+  } else if (e.key === "t" && S.view.canAct && S.view.byId.has(id)) { if (!detail.decide("done")) markDone([id]); }
+  else if (e.key === "s" && S.view.canAct && S.view.byId.has(id)) { if (!detail.decide("mute")) mute([id], id); }
   else if (e.key === "?") help();
 });
 
@@ -189,6 +192,9 @@ async function start() {
 }
 subscribe(draw);
 addEventListener("hashchange", () => { if (S.session?.authenticated) route(); });
-setInterval(() => { if (!document.hidden && S.session?.authenticated) refresh(); }, 60000);
+const beat = () => { if (S.session?.authenticated && visit.touch()) draw(); };
+setInterval(() => { if (!document.hidden && S.session?.authenticated) refresh(); beat(); }, 60000);
+document.addEventListener("visibilitychange", beat);
+swipe.install(app, document.getElementById("panel"), detail);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.session?.authenticated) refresh(); });
 start();

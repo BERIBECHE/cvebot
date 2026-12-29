@@ -1,10 +1,10 @@
 {
-  "name": "Tournée CVE",
-  "short_name": "CVE",
+  "name": "Vigie CVE",
+  "short_name": "Vigie CVE",
   "lang": "fr",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F2F5F8",
-  "theme_color": "#294FC7",
+  "background_color": "#f2f6f5",
+  "theme_color": "#103339",
   "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}]
 }

@@ -1,0 +1,204 @@
+/* File de correction et carte des produits */
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.review { gap:8px; font-size:14px; font-weight:600; color:var(--ink) }
+.review button { width:38px; padding:0 }
+#prev .icon { transform:rotate(180deg) }
+.sheethead .iconbtn { margin-right:0 }
+.palette { width:min(600px,94vw); max-width:none; margin:10dvh auto auto; padding:0; max-height:84dvh; overflow:auto }
+.entry { display:flex; align-items:center; gap:8px; padding:10px 12px 10px 20px; border-bottom:1px solid var(--line); color:var(--accent) }
+.entry>input[type=search] { font-size:17px; border:0 }
+.entry>input[type=search]:focus-visible { outline-offset:0; outline-width:2px }
+.palette ul { max-height:54dvh; overflow:auto; padding:6px; overscroll-behavior:contain }
+.palette li { display:flex; align-items:center; gap:12px; cursor:pointer; padding:9px 14px; min-height:46px; border-radius:8px; font-weight:580 }
+.palette li:hover { background:var(--soft) }
+.palette li[aria-selected=true] { color:var(--accent); background:var(--patch) }
+.palette li>small { margin-left:auto; text-align:right; flex:none }
+.palette small { display:block; font-size:13px; color:var(--muted); font-weight:450 }
+.palette p { border-top:1px solid var(--line); padding:12px 20px }
+.sheethead { gap:6px }
+@media (max-width:760px) {
+  .rail #help { display:none }
+  .review { gap:4px; font-size:13px }
+  .sheethead:has(.review) { display:grid; grid-template-columns:1fr auto; padding:4px 0 }
+  .review { grid-column:1/-1; grid-row:2; justify-content:space-between }
+  .review button { width:26% }
+  .palette { margin-top:3dvh }
+  .palette li { padding:9px 10px; gap:8px; font-size:14px }
+  .palette li>small { max-width:110px }
+  .entry { padding-inline:10px }
+  .entry>input[type=search] { font-size:16px }
+}
+.deskhead { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:26px }
+.deskhead h1 { margin-bottom:6px }
+.deskhead .lead { font-size:15px }
+.deskhead .primary { min-height:44px; padding-inline:17px }
+.deskhead .icon { width:16px; fill:currentColor }
+.desk { display:grid; grid-template-columns:minmax(0,1fr) clamp(270px,23vw,355px); align-items:start; gap:clamp(18px,2vw,34px) }
+.queue { min-width:0; grid-area:1/1 }
+.atlas { grid-area:1/2 }
+.cvss .sev { white-space:nowrap; gap:4px }
+.row .cvss { min-width:68px }
+.scope,.scopes,.queuehead,.atlashead,.products button,.matrix-key,.review { display:flex; align-items:center }
+.scope { justify-content:space-between; gap:10px; flex-wrap:wrap }
+.scopes { gap:5px; background:var(--soft); border-radius:12px; padding:4px }
+.scopes button { border:0; border-radius:9px; background:transparent; color:var(--muted); min-height:36px; padding:6px 12px; font-size:14px }
+.scopes button:hover { color:var(--accent) }
+.scopes button[aria-pressed=true] { color:var(--accent); background:var(--surface); box-shadow:0 1px 3px #102e3422 }
+.scopes b,.queuehead b { font-size:13px; font-weight:650; padding:2px 6px; border-radius:6px; background:color-mix(in srgb,currentColor 8%,transparent) }
+.scope .check { font-size:14px; color:var(--muted); gap:8px }
+.queuehead { justify-content:space-between; margin:23px 0 12px; gap:6px }
+.queuehead h2 { display:flex; align-items:center; gap:8px; margin:0 }
+.queuehead .icon { color:var(--accent); width:21px }
+.queuehead a { font-size:14px; font-weight:600 }
+.queue .urgent { margin:0 }
+.queue>section:not(.urgent) { margin-top:24px }
+.queue .empty { margin-top:20px }
+.atlas { position:sticky; top:20px; padding:18px 0 6px; border:1px solid var(--line); background:var(--surface); border-radius:16px }
+.atlashead { justify-content:space-between; padding-inline:18px; gap:12px }
+.atlashead h2 { margin:0; font-size:17px }
+.atlashead select { border:0; padding:0; width:auto; min-height:32px; font-size:14px; color:var(--accent); font-weight:600 }
+.matrix-key { gap:15px; padding:8px 18px 14px; flex-wrap:wrap }
+.matrix-key .sev { font-size:13px; font-weight:570 }
+.atlas .hint { margin:4px 18px; font-size:13px }
+.products { max-height:calc(100dvh - 214px); overflow:auto; border-top:1px solid var(--line); padding:6px; scrollbar-width:thin; scroll-padding-block:6px }
+.products button { flex-direction:column; align-items:stretch; width:100%; text-align:left; border:0; background:none; padding:10px 12px; gap:8px }
+.products button:hover { background:var(--soft); color:var(--ink) }
+.products button:focus-visible { outline-offset:-3px }
+.products button[aria-pressed=true] { background:var(--patch); color:var(--accent) }
+.product-line { display:flex; align-items:center; gap:6px }
+.product-line strong { margin-left:auto; font-size:14px }
+.product-line small { display:flex; flex:none; gap:3px; align-items:center; color:var(--muted); font-weight:550; font-size:13px }
+.product-line .icon { width:15px; height:15px }
+.matrix { display:grid; grid-template-columns:repeat(auto-fill,8px); gap:4px; padding:1px 0 }
+.matrix i { width:8px; height:8px; background:color-mix(in srgb,var(--c) 80%,var(--surface)); border-radius:2px }
+.matrix .l3 { transform:rotate(45deg) scale(.92); background:var(--c) }
+.matrix .l1 { border-radius:50% }
+.matrix i.hit { box-shadow:inset 0 0 0 2.5px var(--c); background:var(--surface) }
+.atlas-toggle { display:none }
+.unfilter { display:flex; margin-top:12px; gap:8px; background:var(--patch); color:var(--accent); border:0 }
+.row .rowacts { gap:3px }
+.rowacts .silence { padding:8px; width:38px }
+.rowacts .silence span { display:none }
+.what .impact { font-size:14px; font-weight:450; color:var(--muted); letter-spacing:0 }
+.what .title { margin-right:4px }
+.what .title:has(+.impact)::after { content:" :"; color:var(--muted); font-weight:400 }
+.what .meta .icon { width:15px; height:15px; margin-right:4px; vertical-align:-3px }
+.what .meta span { display:inline-block }
+.what .fix { color:var(--ink); font-size:14px }
+.what .fix summary { color:var(--accent); font-weight:560; width:fit-content }
+.what .fix summary:hover { text-decoration:underline }
+.what .fix[open] p { padding:8px 12px; border-radius:9px; margin-top:6px; background:var(--soft) }
+.what .fix .icon { color:var(--accent); margin-right:5px }
+.row .rowacts button { font-size:13px; padding-inline:9px; min-height:34px }
+.row .rowacts button:not(.ghost) { color:var(--accent) }
+.row .rowacts .icon { width:17px; height:17px }
+.group:last-child { border-bottom:1px solid var(--line) }
+.group .gmax { width:auto }
+.ghead .rowacts { font-size:14px }
+.ghead .rowacts button { padding:7px }
+.row .what { min-width:0 }
+@media (min-width:761px) and (max-width:1330px) {
+  .queue .row { gap:10px; padding-inline:13px }
+  .queue .rowacts .done span { display:none }
+  .queue .rowacts .done { min-width:36px }
+  .queue .row>.rowacts { flex-direction:column }
+  .queue .cvss { width:59px }
+  .scopes button { padding-inline:9px }
+}
+@media (max-width:980px) {
+  .desk { display:flex; flex-direction:column; gap:0; align-items:stretch }
+  .atlas { position:static; padding:0; background:none; border:0; margin-bottom:14px }
+  .atlas-toggle { display:flex; justify-content:space-between; width:100%; min-height:44px }
+  .atlas-toggle .icon:last-child { margin-left:auto; transform:rotate(90deg) }
+  .atlas-toggle[aria-expanded=true] .icon:last-child { transform:rotate(-90deg) }
+  .atlas-toggle[aria-expanded=false]+div { display:none }
+  .atlas-toggle+div { background:var(--surface); border-radius:12px; border:1px solid var(--line); margin-top:6px; padding-top:10px }
+  .products { max-height:42dvh }
+  .atlashead select { min-height:44px }
+}
+@media (max-width:760px) {
+  .deskhead { margin-bottom:16px; gap:6px }
+  .deskhead .lead { font-size:14px }
+  .deskhead .primary { padding-inline:12px; flex:none }
+  .deskhead .long { display:none }
+  .scope { gap:6px }
+  .scopes { width:100%; gap:2px; padding:3px }
+  .scopes button { flex:1 1 auto; padding:6px 3px; min-height:44px; font-size:13px; gap:4px }
+  .scopes b { font-size:12px; padding:2px 4px }
+  .queuehead { margin:10px 0 }
+  .queuehead h2 { font-size:17px }
+  .queuehead a { min-height:44px; display:flex; align-items:center }
+  .what .title,.what .impact { display:block }
+  .what .title:has(+.impact)::after { content:none }
+  .what .impact { margin-top:3px }
+  .what .fix summary { padding-block:11px }
+  .row .rowacts button { min-height:44px; width:auto; flex:1; font-size:14px }
+  .rowacts .silence span { display:inline }
+  .row:has(.fix) { row-gap:6px }
+  .row .meta { gap:5px 10px }
+  .row .what>a:not(:has(.impact)) { display:flex; align-items:center }
+  .row .what:not(:has(.impact)) .meta { margin-top:0 }
+  .product-line { font-size:15px }
+  .matrix { grid-template-columns:repeat(auto-fill,10px) }
+  .matrix i { width:10px; height:10px }
+}
+.filter-info { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+.filter-info:empty,#filters-toggle,.filter-info:not(:has(button+button)) { display:none }
+.visible { margin-bottom:8px; color:var(--muted); font-size:14px }
+.chart { margin-top:18px }
+.chart .chosen .hit { fill:var(--muted); fill-opacity:.12; stroke:none }
+.bar { cursor:pointer }
+.bar:focus-visible .hit { stroke:var(--accent); stroke-width:3 }
+.bucket { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:12px 0; border-bottom:1px solid var(--line) }
+.bucket select { width:auto }
+.bucket p { margin:0; font-size:14px }
+.bucket a { margin-left:auto; font-weight:600 }
+.comparison { margin:2px 0 6px; font-size:16px }
+.comparison strong { font-weight:700 }
+.jump { display:inline-flex; align-items:center; min-height:44px; font-weight:600 }
+.ranking a { width:fit-content }
+.ranking li { margin-bottom:6px }
+.plist .rowacts { gap:8px }
+.plist .rowacts button:last-child { background:var(--soft) }
+.plist li { padding-block:9px }
+.plist li a { flex:1 1 36% }
+.plist .meta { margin:0 }
+.plist .meta .state { display:block }
+.plist li .rowacts { margin-left:auto }
+.run.bad span { line-height:1.55 }
+.digest>p { margin-bottom:12px; color:var(--muted) }
+.pending .empty { padding:18px; border:1px dashed var(--edge); border-radius:14px }
+.collection dd { font-weight:600 }
+@media (min-width:1101px) {
+  main:has(.collection) { display:grid; grid-template-columns:minmax(0,1.36fr) minmax(0,1fr); column-gap:26px }
+  main:has(.collection)>* { grid-column:1/-1 }
+  main>.collection { grid-column:1/2 }
+  main>.pending { grid-column:2/3 }
+  .pending .plist .rowacts { flex-basis:100% }
+}
+.products button[aria-pressed=true] .matrix i { outline:1px solid var(--surface) }
+.products button:active { transform:none }
+@media (prefers-reduced-motion:no-preference) {
+  .products button { transition:background-color .12s }
+  .products .matrix { transition:translate .12s }
+  .products button[aria-pressed=true] .matrix { translate:3px }
+  .what .fix[open] p,.unfilter,.atlas-toggle[aria-expanded=true]+div { animation:pop .14s ease-out }
+}
+.deskhead h1,.phead h1 { font-weight:650; letter-spacing:-.04em }
+@media (max-width:760px) {
+  .filter-info:not(:has(button+button)),#filters-toggle { display:flex }
+  #filters-toggle .icon { transition:transform .15s ease }
+  #filters-toggle[aria-expanded=true] .icon { transform:rotate(90deg) }
+  .filters:has(#filters-toggle[aria-expanded=false])>.filter-info~* { display:none }
+  .filter-info .ghost { margin-left:auto }
+  .bucket { gap:8px }
+  .bucket a { display:flex; align-items:center; min-height:44px }
+  .bucket p { order:3; width:100% }
+  .chart text { font-size:15px }
+  .ranking a { display:flex; align-items:center; min-height:44px }
+  .ranking b { align-self:center }
+  .plist li { padding-block:8px }
+  .plist li>a { flex:1 1 50% }
+  .plist li>.meta { max-width:42% }
+  .checks { flex-wrap:wrap }
+}

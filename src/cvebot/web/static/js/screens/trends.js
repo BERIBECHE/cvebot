@@ -3,6 +3,7 @@ import { add, h, s, day, plural } from "../dom.js";
 import { S } from "../store.js";
 
 let range = 30;
+let choice;
 let noMs = false; // un Patch Tuesday (plus de 2 000 failles) écrase tout le reste
 const KEYS = [[1, "Moyenne"], [2, "Haute"], [3, "Critique"]];
 const start = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -25,30 +26,62 @@ function buckets(cves, days) {
 }
 
 const short = (d) => d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+const total = b => b[1] + b[2] + b[3];
+function explorer(b,product) {
+  const p = new URLSearchParams({from:+b.from,until:+b.to});
+  if (noMs) p.set("noms","1");
+  if (product) p.set("prod",product);
+  return `#/explorer?${p}`;
+}
 
 function chart({ list, step }) {
-  const W = 800, H = 260, L = 68, B = 28, T = 10;
+  const compact = matchMedia("(max-width:760px)").matches;
+  const W = compact ? 410 : 900, H = compact ? 230 : 260, L = compact ? 50 : 64, B = 30, T = 12;
   const top = Math.max(...list.map((b) => b[1] + b[2] + b[3]), 1);
   const unit = 10 ** Math.floor(Math.log10(top));
   const tick = [0.25, 0.5, 1, 2, 2.5].map((m) => m * unit).find((t) => t * 4 >= top && Number.isInteger(t)) || Math.ceil(top / 4);
   const max = tick * 4;
   const y = (v) => T + (H - T - B) * (1 - v / max);
   const bw = (W - L) / list.length;
-  const every = Math.ceil(list.length / 7);
-  const read = h("p", { class: "readout", "aria-hidden": "true" }, "Survole ou parcours une barre pour lire son détail.");
-  const label = (b) => `${step > 1 ? "Semaine du " : ""}${short(b.from)} : ${b[3]} critiques, ${b[2]} hautes, ${b[1]} moyennes`;
+  const every = Math.ceil(list.length / (compact ? 4 : 8));
+  const read = h("p", { class: "readout", role:"status" });
+  const label = (b) => `${plural(b[3],"critique")}, ${plural(b[2],"haute")}, ${plural(b[1],"moyenne")}`;
+  const select = h("select",{id:"bucket", "aria-label":"Date du signalement", onchange:e => show(+e.target.value)},
+    list.map((b,i) => h("option", {value:String(i)}, `${step>1 ? "Semaine du " : ""}${short(b.from)}`)));
+  const link = h("a", {id:"bucket-link"});
+  const show = (i,remember=true) => {
+    const b=list[i];
+    if (remember) choice=+b.from;
+    select.value=String(i);
+    read.textContent = label(b);
+    link.textContent = total(b) ? `Voir ${plural(total(b),"faille")}` : "Aucune faille";
+    if (total(b)) link.href=explorer(b); else link.removeAttribute("href");
+    bars.forEach((g,k)=>{
+      g.classList.toggle("chosen",i===k);
+      g.setAttribute("tabindex",i===k ? "0" : "-1");
+    });
+  };
   const bars = list.map((b, i) => {
     let acc = 0;
-    const show = () => { read.textContent = label(b); };
-    return s("g", { class: "bar", tabindex: "0", role: "img", "aria-label": label(b), onmouseenter: show, onfocus: show },
+    return s("g", { class: "bar", id:`bar-${i}`, tabindex: "-1", role: "button", "aria-label": `${short(b.from)} : ${label(b)}`,
+      onfocus:()=>show(i), onclick:()=>show(i), onkeydown:e=>{
+        if(["Enter"," "].includes(e.key)){e.preventDefault();show(i);if(total(b))link.click();}
+        if(["ArrowLeft","ArrowRight"].includes(e.key)){e.preventDefault();bars[i+(e.key==="ArrowLeft"?-1:1)]?.focus();}
+      } },
+      s("title",{},`${short(b.from)} : ${label(b)}`),
       s("rect", { x: L + i * bw, y: T, width: bw, height: H - T - B, class: "hit" }),
       KEYS.map(([k]) => { const v = b[k]; acc += v; return v > 0 && s("rect", { class: `l${k}`, x: L + i * bw + bw * 0.14, width: bw * 0.72, y: y(acc), height: y(acc - v) - y(acc) }); }),
-      i % every === 0 && s("text", { x: L + i * bw + bw / 2, y: H - 8, "text-anchor": "middle" }, short(b.from)));
+      i % every === 0 && s("text", { x: Math.min(W-29,L + i * bw + bw / 2), y: H - 8, "text-anchor": "middle" }, short(b.from)));
   });
-  return h("figure", {}, s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "group", "aria-label": "Failles par période, empilées par gravité" },
-    [0, 1, 2, 3, 4].map((i) => [s("line", { x1: L, x2: W, y1: y(i * tick), y2: y(i * tick) }), s("text", { x: L - 8, y: y(i * tick) + 4, "text-anchor": "end" }, i * tick)]), bars), read,
+  const latest = list.findLastIndex(b => total(b)>0);
+  const selected = list.findIndex(b=>+b.from===choice);
+  show(selected>=0 ? selected : latest === -1 ? list.length-1 : latest,false);
+  return h("figure", {}, h("h2", {}, step > 1 ? "Signalements par semaine" : "Signalements par jour"),
   h("p", { class: "legend" }, [...KEYS].reverse().map(([k, t]) => h("span", { class: `sev l${k}` }, t))),
-  h("details", {}, h("summary", {}, "Voir les chiffres"), h("div", { class: "scroll" }, h("table", {},
+  s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "group", "aria-label": "Failles par période, empilées par gravité" },
+    [0, 1, 2, 3, 4].map((i) => [s("line", { x1: L, x2: W, y1: y(i * tick), y2: y(i * tick) }), s("text", { x: L - 8, y: y(i * tick) + 4, "text-anchor": "end" }, i * tick)]), bars),
+  h("div", {class:"bucket"}, select, read, link),
+  h("details", {id:"trend-table"}, h("summary", {id:"trend-summary"}, "Voir les chiffres"), h("div", { class: "scroll",id:"trend-scroll" }, h("table", {},
     h("thead", {}, h("tr", {}, [step > 1 ? "Semaine du" : "Jour", "Critiques", "Hautes", "Moyennes"].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, [...list].reverse().map((b) => h("tr", {}, h("th", { scope: "row" }, short(b.from)), [3, 2, 1].map((k) => h("td", {}, b[k])))))))));
 }
@@ -69,17 +102,23 @@ export function render(root) {
   const cves = all.filter((c) => new Date(c.ts) >= b.list[0].from);
   const count = (fn) => { const m = new Map(); cves.forEach((c) => fn(c).forEach((k) => k && m.set(k, (m.get(k) || 0) + 1))); return m; };
   const alerted = new Set(S.view.history.filter((x) => new Date(x.ts) >= b.list[0].from).map((x) => x.id));
-  const seen = [...alerted].map((id) => S.view.byId.get(id)).filter(Boolean);
+  const seen = [...alerted].map((id) => S.view.byId.get(id)).filter(c=>c && !(noMs && c.products.some(k=>k.startsWith("Microsoft"))));
+  const since = start(new Date()); since.setDate(since.getDate()-14);
+  const delta = all.filter(c=>new Date(c.ts)>=since && c.level===3);
+  const week = start(new Date()); week.setDate(week.getDate()-7);
+  const previous = delta.filter(c=>new Date(c.ts)<week).length;
+  const recent = delta.filter(c=>new Date(c.ts)>=week && new Date(c.ts)<start(new Date())).length;
   add(root,
     h("header", { class: "phead" }, h("h1", {}, "Tendances"),
       h("p", { class: "lead" }, `${plural(cves.length, "faille enregistrée", "failles enregistrées")} sur ${plural(days, "jour")}. `,
         known < range && `Le bot a commencé le ${day(first)}. `, "Chaque faille compte une fois, à la date de son dernier signalement."),
+      known>=15 && days>=14 && h("p",{class:"comparison"}, h("strong",{},plural(recent,"faille critique","failles critiques")), ` sur les 7 derniers jours complets, contre ${previous} les 7 jours précédents.`),
       h("div", { class: "seg", role: "group", "aria-label": "Période" }, [7, 30, 90, 120].map((d) =>
-        h("button", { id: `r-${d}`, "aria-pressed": String(d === range), onclick: () => { range = d; S.redraw(); } }, `${d} jours`))),
+        h("button", { id: `r-${d}`, "aria-pressed": String(d === range), onclick: () => { choice=undefined; range = d; S.redraw(); } }, `${d} jours`))),
       h("label", { class: "check" }, h("input", { type: "checkbox", id: "no-ms", checked: noMs, onchange: (e) => { noMs = e.target.checked; S.redraw(); } }), "Sans Microsoft")),
     chart(b),
     h("div", { class: "cols" },
-      ranking("Produits les plus touchés", count((c) => c.products), (k) => `#/explorer?${new URLSearchParams({ prod: k })}`),
+      ranking("Produits les plus touchés", count((c) => c.products), (k) => explorer({from:b.list[0].from,to:b.list.at(-1).to},k)),
       ranking("Types de faille", count((c) => [c.impact]))),
     h("section", {}, h("h2", {}, "Suivi"), h("p", {}, `${plural(seen.filter((c) => c.handled_at).length, "faille traitée", "failles traitées")} sur les ${seen.length} envoyées en alerte pendant cette période (l'historique des alertes remonte à 21 jours).`)));
 }

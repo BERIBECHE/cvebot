@@ -255,7 +255,7 @@ def test_state_contract_shape_plain_text_and_etag(monkeypatch):
     payload = response.json
     assert set(payload) == {
         "generated_at", "capabilities", "health", "cves", "todo", "history",
-        "digest_queue", "watchlist", "mutes", "pending_actions",
+        "digest_queue", "watchlist", "absent", "mutes", "pending_actions",
     }
     assert set(payload["health"]) == {
         "last_run", "last_nvd_check", "last_cveorg_check", "last_digest",
@@ -565,3 +565,63 @@ def test_login_closes_after_30_failures_from_many_addresses(monkeypatch):
     codes = [client.post("/api/login", base_url="https://localhost", json={"password": "wrong"},
                          headers=csrf(**{"X-Vercel-Forwarded-For": f"203.0.113.{i}"})).status_code for i in range(31)]
     assert codes == [401] * 30 + [429]
+
+
+# ---------- « Je n'ai pas ce produit » et « J'ai mis à jour » ----------
+def test_absent_software_leaves_todo_and_is_listed(monkeypatch):
+    state = example_state()
+    state["seen"]["CVE-2026-12345"]["label"] = "Zabbix Agent"
+    assert configured_app(monkeypatch, local=True, state=state).test_client().get("/api/state").json["todo"] == ["CVE-2026-12345"]
+    state["absent"] = {"zabbix  AGENT": iso(now_utc())}
+    payload = configured_app(monkeypatch, local=True, state=state).test_client().get("/api/state").json
+    assert payload["todo"] == []
+    assert payload["absent"][0]["label"] == "zabbix AGENT"
+    assert [c["id"] for c in payload["cves"]] == ["CVE-2026-12345"]  # reste visible dans Explorer
+
+
+def test_todo_drops_products_no_longer_watched(monkeypatch):
+    state = example_state()
+    state["removed_watch"] = ["Zabbix"]
+    assert configured_app(monkeypatch, local=True, state=state).test_client().get("/api/state").json["todo"] == []
+
+
+@pytest.mark.parametrize("target, ok", [
+    ("pluginsGLPI genericobject", True), ("A" * 200, True), ("A" * 201, False), ("x", False), ("a<b>", False),
+    ("Zabbix", False), ("zabbix", False), ("Microsoft", False), ("Fortinet", False), ("Produit non identifié", False),
+])
+def test_absent_refuses_watched_products_and_whole_vendors(monkeypatch, target, ok):
+    client = configured_app(monkeypatch, local=True).test_client()
+    r = client.post("/api/actions", headers=csrf("http://localhost"), json={"type": "absent", "targets": [target], "value": None})
+    assert r.status_code == (202 if ok else 400)
+
+
+@pytest.mark.parametrize("declared, label, same", [
+    ("macOS", "macOS", True), ("Grafana OSS", "Grafana", True), ("MySQL Server", "MySQL", True),
+    ("Service Provider Console", "Veeam Service Provider Console", True),
+    ("symfony/redis-messenger", "Redis", False), ("vncterm", "Proxmox", False), ("PostgreSQL Anonymizer", "PostgreSQL", False),
+    ("iOS and iPadOS", "macOS", False), ("Console", "Veeam Service Provider Console", False), ("", "macOS", False),
+])
+def test_same_software(declared, label, same):
+    from cvebot.web.data import same_software
+    assert same_software(declared, label) is same
+
+
+def test_check_versions_never_says_safe_for_another_software(monkeypatch, caplog):
+    import cvebot.web.data as data_mod
+    sheets = {
+        "CVE-2026-10001": CVE(id="CVE-2026-10001", description="", ranges=[("Redis", "", "8.0", False)], ranges_complete=True),
+        "CVE-2026-10002": CVE(id="CVE-2026-10002", description="", ranges=[("symfony/cache", "", "6.4", False)], ranges_complete=True),
+        "CVE-2026-10003": CVE(id="CVE-2026-10003", description="", ranges=[("Redis", "", "9.5", False)], ranges_complete=True),
+        "CVE-2026-10004": CVE(id="CVE-2026-10004", description="", ranges=[("Redis", "", "8.0", False)], ranges_complete=False),
+    }
+    monkeypatch.setattr(data_mod, "fetch_cveorg_one", lambda s, cid: sheets.get(cid))
+    client = configured_app(monkeypatch, local=True, data=WebData(CONFIG)).test_client()
+    ids = [*sheets, "CVE-2026-10005"]
+    with caplog.at_level("DEBUG"):
+        r = client.post("/api/check-versions", headers=csrf("http://localhost"), json={"cves": ids, "version": "9.1.77", "product": "Redis"})
+    assert [x["status"] for x in r.json["results"]] == ["safe", "unknown", "affected", "unknown", "unknown"]
+    assert "9.1.77" not in caplog.text
+    for bad in ({"cves": [], "version": "1.2", "product": "Redis"}, {"cves": ["CVE-2026-10001"] * 41, "version": "1.2", "product": "Redis"},
+                {"cves": ["x"], "version": "1.2", "product": "Redis"}, {"cves": ids, "version": "abc", "product": "Redis"},
+                {"cves": ids, "version": "1.2", "product": " "}, {"cves": ids, "version": "1.2"}):
+        assert client.post("/api/check-versions", headers=csrf("http://localhost"), json=bad).status_code == 400

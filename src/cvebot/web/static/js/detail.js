@@ -3,30 +3,42 @@ import { h, icon, day, link, name, percent, plural, score } from "./dom.js";
 import { S, act, api } from "./store.js";
 import { DUE } from "./deadline.js";
 import { markDone, mute, sev } from "./rows.js";
+import { excludeButton } from "./exclude.js";
+import { versionInput } from "./versions.js";
 
 const root = document.getElementById("panel");
 let current = null;
 let detail = null;
 let error = null;
 let tour = null;
+let returnTo = null;
 let over = false; // revue arrivée au bout : le bilan remplace la fiche
 const app = document.getElementById("app");
 
 export function close() {
+  const origin = returnTo;
+  returnTo = null;
+  if (origin) queueMicrotask(() => (document.getElementById(origin) || document.getElementById("now-title"))?.focus());
   current = detail = error = tour = null; over = false;
   root.replaceChildren();
   app.inert = false;
   document.body.classList.remove("with-panel");
 }
 
-export function review(list) {
+export function review(list, origin = null) {
   if (!list.length) return;
+  returnTo = origin;
   tour = list.map(c => c.id);
   location.hash = `#/cve/${tour[0]}`;
 }
 
-// Une faille est décidée si elle est traitée ou en sourdine ; l'état confirmé et la file font foi
-const fate = (id) => { const c = S.view.byId.get(id); return !c ? "" : c.handled_at ? "done" : S.view.isMuted(c) ? "mute" : ""; };
+// Un seul retrait peut écarter plusieurs fiches de la revue.
+const fate = (id) => {
+  const c = S.view.byId.get(id);
+  if (c?.handled_at) return "done";
+  if (c && S.view.isMuted(c)) return "mute";
+  return S.view.todo.some(x => x.id === id) ? "" : "out";
+};
 
 // En revue : applique la décision puis avance. Faux hors revue, l'appelant agit alors lui-même.
 export function decide(type) {
@@ -64,14 +76,18 @@ export function step(delta) {
   return true;
 }
 
-const tally = () => ["done", "mute", ""].map((f) => tour.filter((id) => fate(id) === f).length);
+const tally = () => {
+  const states = tour.map(fate);
+  return ["done", "mute", "out", ""].map(f => states.filter(s => s === f).length);
+};
 
 function controls(id) {
   const n = tour.indexOf(id);
-  const [done, muted] = tally();
+  const [done, muted, out] = tally();
+  const decided = done + muted + out;
   return h("div", { class:"review", role:"group", "aria-label":"Revue des failles" },
     h("button", { id:"prev", disabled:n===0, onclick:()=>step(-1), "aria-label":"Précédente (k)" }, icon("chevron")),
-    h("span", {role:"status"}, `Revue ${n+1} / ${tour.length}`, done + muted > 0 && h("small", {}, `${plural(done + muted, "décidée")}`)),
+    h("span", {role:"status"}, `Revue ${n+1} / ${tour.length}`, decided > 0 && h("small", {}, plural(decided, "décidée"))),
     h("button", { id:"next", disabled:n===tour.length-1, onclick:()=>step(1), "aria-label":"Suivante (j)" }, icon("chevron")));
 }
 
@@ -79,14 +95,14 @@ function controls(id) {
 const progress = (id) => h("div", { class: "progress", "aria-hidden": "true" }, tour.map((k) => h("i", { class: `${fate(k)}${k === id ? " here" : ""}` })));
 
 function bilan() {
-  const [done, muted, left] = tally();
+  const [done, muted, out, left] = tally();
   const rest = tour.filter((id) => !fate(id));
   return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
     h("div", { class: "sheethead" }, h("span", {}, "Bilan de la revue"), h("a", { id: "sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la revue" }, icon("close"))),
     h("h2", { id: "cve-title", tabindex: "-1" }, left ? `Il reste ${plural(left, "faille")} à décider` : "Tout est décidé"),
     progress(null),
-    h("ul", { class: "tally" }, [[done, "traitée"], [muted, "en sourdine", "en sourdine"], [left, "laissée"]].map(([n, one, many = one + "s"]) => h("li", {}, h("strong", {}, n), n > 1 ? many : one))),
-    done + muted > 0 && h("p", { class: "hint" }, "Le bot applique tes choix à son prochain passage. Tu peux les annuler dans Santé d'ici là."),
+    h("ul", { class: "tally" }, [[done, "traitée"], [muted, "en sourdine", "en sourdine"], [left, "laissée"], ...(out ? [[out, "hors liste", "hors liste"]] : [])].map(([n, one, many = one + "s"]) => h("li", {}, h("strong", {}, n), n > 1 ? many : one))),
+    done + muted + out > 0 && h("p", { class: "hint" }, "Le bot applique tes choix à son prochain passage. Tu peux les annuler dans Santé d'ici là."),
     h("div", { class: "actions" },
       left > 0 && h("button", { id: "again", class: "primary", onclick: () => { tour = rest; go(rest[0]); } }, icon("play"), `Revoir ${left > 1 ? `les ${left} laissées` : "la faille laissée"}`),
       h("button", { id: "end", onclick: () => { location.hash = S.back || "#/a-traiter"; } }, "Revenir à la liste")));
@@ -147,7 +163,7 @@ function versionForm(id) {
         const title = { affected: `${version} est touchée`, safe: `${version} n'est pas touchée`, unknown: `Impossible de trancher pour ${version}` }[data.status];
         out.replaceChildren(h("div", { class: `verdict ${data.status}` }, h("strong", {}, title), h("p", {}, data.message), data.status !== "safe" && data.action && h("p", {}, data.action)));
       } catch (x) { if (currentRequest === request) out.replaceChildren(h("p", { class: "bad" }, x.message)); }
-    } }, h("label", { class: "field" }, "Version installée", h("input", { id: "version", name: "version", required: true, maxlength: 60, pattern: "[vV]?\\d+(\\.\\d+){1,6}", title: "Des chiffres séparés par des points, par exemple 2.4.1", placeholder: "2.4.1", autocomplete: "off" })), h("button", {id:"verify",class:"primary"}, "Vérifier")),
+    } }, h("label", { class: "field" }, "Version installée", versionInput("version")), h("button", {id:"verify",class:"primary"}, "Vérifier")),
     out, h("p", { class: "hint" }, "La version n'est ni enregistrée ni publiée."));
 }
 
@@ -164,6 +180,11 @@ function view(keep) {
   const action = (d?.action || c?.fix || "").replace(DUE, "");
   const due = c?.fix.match(DUE)?.[1];
   const revised = d?.kev?.due_date && due && d.kev.due_date !== due;
+  const exclude = excludeButton(c, "d-exclude", () => {
+    if (current !== id) return;
+    if (tour && !over) advance();
+    else document.getElementById("cve-title")?.focus();
+  });
   return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
     h("div", { class: "sheethead" }, h("code", {}, id), tour && controls(id), h("a", { id:"sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la fiche" }, icon("close"))),
     h("h2", { id: "cve-title", tabindex: "-1" }, base ? `${d ? d.label : name(c)}${base.impact ? ` : ${base.impact}` : ""}` : id),
@@ -173,7 +194,9 @@ function view(keep) {
       d && !d.tracked && h("span", { class: "state" }, "produit non suivi")),
     !tour && c && S.view.canAct && h("div", { class: "actions" },
       c.handled_at ? h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir") : h("button", { id: "d-done", class: "primary", onclick: () => markDone([id]) }, "Marquer traité"),
-      c.muted_until && muted ? h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") : h("button", { id: "d-mute", onclick: () => mute([id], id) }, "Sourdine")),
+      c.muted_until && muted ? h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") : h("button", { id: "d-mute", onclick: () => mute([id], id) }, "Sourdine"),
+      exclude),
+    tour && (fate(id) === "out" ? h("p", { class: "hint" }, "Cette faille est sortie de la liste à traiter.") : exclude),
     error && h("p", { class: "bad", role: "alert" }, `Fiche complète indisponible : ${error}`),
     !d && !error && h("p", { class: "loading", role: "status" }, "Lecture de la fiche sur cve.org…"),
     d?.version_check && (keep?.dataset.for === id ? keep : versionForm(id)),

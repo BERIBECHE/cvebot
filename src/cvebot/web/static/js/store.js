@@ -56,6 +56,7 @@ export async function refresh() {
 
 export function forget() { S.raw = S.view = etag = null; local = []; }
 
+export const labelKey = (t) => t.trim().replace(/\s+/g, " ").toLowerCase();
 const active = (until) => Boolean(until) && new Date(until) > new Date();
 
 function rebuild() {
@@ -66,6 +67,7 @@ function rebuild() {
   let products = raw.watchlist.products.map((p) => ({ ...p }));
   let removed = [...raw.watchlist.removed];
   let threshold = raw.watchlist.threshold_override;
+  const absent = new Map((raw.absent || []).map((a) => [labelKey(a.label), { ...a }]));
   const set = (id, patch) => over.set(id, { ...over.get(id), ...patch, pending: true });
   for (const a of pending) {
     const until = a.type === "mute" ? new Date(+new Date(a.created_at) + a.value * 864e5).toISOString() : null;
@@ -84,7 +86,8 @@ function rebuild() {
       } else if (a.type === "unwatch") {
         products = products.filter((x) => x.name.toLowerCase() !== low);
         removed.push(t);
-      }
+      } else if (a.type === "absent") absent.set(labelKey(t), { label: t, since: a.created_at, pending: true });
+      else if (a.type === "present") absent.delete(labelKey(t));
     }
     if (a.type === "threshold") threshold = a.value;
   }
@@ -93,9 +96,13 @@ function rebuild() {
   const mutedKey = (k) => active(mutes.get(k.toLowerCase())?.until);
   const isMuted = (c) => active(c.muted_until) || (c.products.length > 0 && c.products.every(mutedKey))
     || (c.label.toLowerCase().includes("microsoft") && mutedKey("microsoft"));
+  const isAbsent = (c) => absent.has(labelKey(c.label));
+  // Un produit retiré du suivi emporte ses failles, sans attendre le passage du bot
+  const gone = new Set(pending.filter((a) => a.type === "unwatch").flatMap((a) => a.targets));
+  const unfollowed = (c) => c.products.length > 0 && c.products.every((k) => gone.has(k) && !products.some((p) => p.name === k));
   S.view = {
-    ...raw, cves, byId, isMuted, pending,
-    todo: raw.todo.map((id) => byId.get(id)).filter((c) => c && !c.handled_at && !isMuted(c)),
+    ...raw, cves, byId, isMuted, isAbsent, pending, absent: [...absent.values()],
+    todo: raw.todo.map((id) => byId.get(id)).filter((c) => c && !c.handled_at && !isMuted(c) && !isAbsent(c) && !unfollowed(c)),
     mutes: [...mutes.values()].filter((m) => active(m.until)),
     watchlist: { ...raw.watchlist, products, removed: [...new Set(removed)], threshold_override: threshold },
     canAct: raw.capabilities.actions,
@@ -103,7 +110,7 @@ function rebuild() {
   notify();
 }
 
-const INVERSE = { done: "undo", undo: "done", mute: "unmute", watch: "unwatch", unwatch: "watch" };
+const INVERSE = { done: "undo", undo: "done", mute: "unmute", watch: "unwatch", unwatch: "watch", absent: "present", present: "absent" };
 
 async function post(type, targets, value) {
   const entry = { id: `tmp-${crypto.randomUUID()}`, type, targets, value, created_at: new Date().toISOString(), at: Date.now(), temp: true };

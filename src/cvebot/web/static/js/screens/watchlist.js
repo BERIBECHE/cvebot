@@ -326,6 +326,19 @@ export function render(root) {
     h("label", { class: "field" }, "Suivre un produit ou un éditeur",
       h("input", { id: "add-product", name: "product", required: true, minlength: 2, maxlength: 60, placeholder: "Par exemple : Nextcloud", autocomplete: "off" })),
     h("button", { id: "add-product-submit", class: "primary" }, "Ajouter")),
+    S.view.absent.length > 0 && h("section", { class: "suivi-secondary" },
+      collapsible("absent", "absent-section", "Logiciels écartés", S.view.absent.length,
+        h("ul", { class: "plist" }, S.view.absent.map(({ label, since, pending }) =>
+          h("li", {},
+            h("span", {}, label),
+            h("span", { class: "meta" }, since && `depuis le ${day(since)}`,
+              pending && h("span", { class: "state wait" }, "en attente du bot")),
+            can && h("div", { class: "rowacts" },
+              h("button", { id: keyId("present", label), "aria-label": `Remettre ${label}`,
+                onclick: () => {
+                  act("present", [label], null, `${label} de nouveau pris en compte`);
+                  (document.getElementById("absent-section-summary") || document.getElementById("filter-product"))?.focus();
+                } }, "Remettre"))))))),
     h("div", { class: "suivi-tools", role: "search", "aria-label": "Filtrer et trier mes produits" },
       h("div", { class: "suivi-tools-row" },
         h("div", { class: "field" },

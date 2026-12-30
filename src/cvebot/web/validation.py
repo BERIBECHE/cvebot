@@ -6,9 +6,14 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Tuple
 
+from ..insights import UNIDENTIFIED
 from ..matcher import Watchlist
+from ..state import label_key
 
 CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+LABEL_RE = re.compile(r"^[^\x00-\x1f\x7f<>]{2,200}$")
+# Trop larges pour être écartés d'un bloc : on ne perdrait pas un logiciel mais tout un éditeur
+RESERVED_LABELS = {"microsoft", "fortinet", "cisco", label_key(UNIDENTIFIED)}
 PRODUCT_RE = re.compile(r"^[^\x00-\x1f\x7f<>]{2,60}$")
 
 
@@ -26,7 +31,7 @@ def validate_action(data: Any, watchlist: Watchlist) -> Tuple[Optional[Dict[str,
     if not isinstance(data, dict):
         return None, "Corps JSON invalide."
     kind, targets, value = data.get("type"), data.get("targets"), data.get("value")
-    if kind not in ("done", "undo", "mute", "unmute", "watch", "unwatch", "threshold"):
+    if kind not in ("done", "undo", "mute", "unmute", "watch", "unwatch", "threshold", "absent", "present"):
         return None, "Type d'action invalide."
     if not isinstance(targets, list):
         return None, "Liste de cibles invalide."
@@ -58,6 +63,21 @@ def validate_action(data: Any, watchlist: Watchlist) -> Tuple[Optional[Dict[str,
                 return None, "Durée invalide."
         elif value is not None:
             return None, "Valeur invalide."
+    elif kind in ("absent", "present"):
+        if len(targets) != 1 or not isinstance(targets[0], str):
+            return None, "Un seul logiciel est requis."
+        label = " ".join(targets[0].split())
+        if not LABEL_RE.fullmatch(label):
+            return None, "Nom de logiciel invalide."
+        if kind == "absent":
+            key = label_key(label)
+            if key in RESERVED_LABELS:
+                return None, "Ce nom est trop large pour être écarté."
+            if any(label_key(p.name) == key for p in watchlist.products):
+                return None, "Ce produit est dans ta liste de suivi : retire-le plutôt du suivi."
+        if value is not None:
+            return None, "Valeur invalide."
+        out = [label]
     elif kind in ("watch", "unwatch"):
         if len(targets) != 1 or not isinstance(targets[0], str):
             return None, "Une cible produit est requise."

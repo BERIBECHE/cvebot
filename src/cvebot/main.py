@@ -182,6 +182,13 @@ class Bot:
             return True
         return bool(products) and all(self.state.is_muted(p.name) for p in products)
 
+    def is_silenced(self, cve_id: str, label: Optional[str]) -> bool:
+        return self.state.is_muted(cve_id) or self.state.is_absent(label)
+
+    def is_absent(self, cve: CVE, products: List[Product]) -> bool:
+        """Logiciel écarté par « Je n'ai pas ce produit » : comparé au libellé que l'alerte afficherait."""
+        return bool(self.state["absent"]) and self.state.is_absent(build_insight(cve, products).label)
+
     @staticmethod
     def published_before(cve: CVE, limit) -> bool:
         try:
@@ -259,6 +266,7 @@ class Bot:
         if self.quiet and level < Level.CRITICAL:
             self.defer(cve, level, products, now, label)
             return
+        self.state.drop_digest([cve.id])  # y attendait peut-être avec son ancien niveau
         if cve.description_fr is None:
             self.translate_cves([cve], 500)
         self.add_versions(cve)
@@ -343,6 +351,7 @@ class Bot:
                 top = max(lvl for _, lvl in ready)
                 self.tg.send(format_advisory_batch(vendor, items), unwatch_rows([vendor]) or None, silent=top < Level.CRITICAL)
                 for a, lvl in ready:
+                    self.state.drop_digest(a.cves)
                     self.state.record_alert(a.cves[0] if a.cves else a.id, lvl, now)
                 stats["alerts"] += len(ready)
             else:
@@ -379,6 +388,7 @@ class Bot:
 
     def send_advisory(self, a: Advisory, level: Level, now, stats: Dict[str, int]) -> None:
         title, summary = self.fr_many([a.title, truncate(a.summary, 600)])
+        self.state.drop_digest(a.cves)
         text, kb = format_advisory(a, level, title, summary)
         kb = kb + unwatch_rows([a.vendor])
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
@@ -449,8 +459,8 @@ class Bot:
 
     def alert_microsoft(self, did: str, new: List[MsVuln], flipped: List[MsVuln], new_doc: bool, now, stats) -> None:
         # Services cloud corrigés par Microsoft (« Customer Action Required: No ») : rien à faire de ton côté
-        new = [v for v in new if not self.state.is_muted(v.cve) and (v.customer_action or v.exploited)]
-        zero_days = [v for v in new if v.exploited] + [v for v in flipped if not self.state.is_muted(v.cve)]
+        new = [v for v in new if not self.is_silenced(v.cve, v.component) and (v.customer_action or v.exploited)]
+        zero_days = [v for v in new if v.exploited] + [v for v in flipped if not self.is_silenced(v.cve, v.component)]
         summary = len(new) >= PATCH_TUESDAY_MIN
         crit = [v for v in new if v.severity.lower() == "critical" and not v.exploited]
         shown = {v.cve: v for v in zero_days + [v for v in new if v.disclosed] + sorted(
@@ -464,6 +474,7 @@ class Bot:
             text, kb = format_ms_zero_day(v, titles.get(v.cve, v.title), escalated=v in flipped, month=ms_doc_label(did))
             self.tg.send(text, kb)
             self.state.record_alert(v.cve, Level.CRITICAL, now)
+            self.state.drop_digest([v.cve])
             self.mark_seen(v.cve, Level.CRITICAL, v.title, "Microsoft", now, v.cvss, label=v.component or "Microsoft")
             self.state["seen"][v.cve]["kev"] = True  # exploitée selon Microsoft
             stats["alerts"] += 1
@@ -612,7 +623,7 @@ class Bot:
                 continue
             if products:
                 stats["matched"] += 1
-            if self.is_muted(c, products):
+            if self.is_muted(c, products) or self.is_absent(c, products):
                 continue
             prev = self.state["seen"].get(c.id)
             if level == Level.HIGH and prev is None and not c.kev and self.published_before(c, now - LATE_NEWS):
@@ -662,6 +673,7 @@ class Bot:
                 ins = build_insight(c, prods)
                 self.note_insight(c.id, ins)
                 self.state.record_alert(c.id, level, now)
+                self.state.drop_digest([c.id])
                 key = prods[0].name if prods else "Hors watchlist (EPSS élevé)"
                 groups.setdefault(key, []).append((c, ins))
             self.tg.send(format_batch(list(groups.items())), unwatch_rows(list(groups), limit=4) or None, silent=True)
@@ -734,7 +746,7 @@ class Bot:
             before = score(v.get("cvss"), bool(v.get("products")), bool(v.get("kev")), v.get("epss"), th, skip_unscored)
             epss_jump = (e or 0) >= th["critical_epss"] > (v.get("epss") or 0)
             changed = new is not None and (new > (before or 0) or (epss_jump and new >= Level.HIGH))
-            if not changed or new <= v["level"] or self.state.is_muted(cid):
+            if not changed or new <= v["level"] or self.is_silenced(cid, v.get("label")):
                 continue
             cve = None
             try:
@@ -747,7 +759,6 @@ class Bot:
                 cve.epss, cve.epss_percentile = epss[cid]
             self.alert(cve, new, products, True, now)
             v.update({"level": int(new), "epss": cve.epss, "kev": bool(cve.kev)})
-            self.state["pending_digest"] = [p for p in self.state["pending_digest"] if p.get("id") != cid]
             count += 1
         return count
 
@@ -757,7 +768,7 @@ class Bot:
         items = []
         for cid in ids:
             v = self.state["seen"].get(cid)
-            if not v or self.state.is_muted(cid) or cid in self.state["handled"]:
+            if not v or self.is_silenced(cid, v.get("label")) or cid in self.state["handled"]:
                 continue
             if not v.get("products") and "microsoft" not in (v.get("label") or "").lower():
                 continue  # exploitée ailleurs, mais sur un produit que tu ne suis pas : pas une priorité pour toi
@@ -839,6 +850,7 @@ class Bot:
         """🟠 pendant les heures calmes : gardée pour la section « nuit / week-end » du digest."""
         ins = build_insight(cve, products, label=label)
         self.note_insight(cve.id, ins)
+        self.state.drop_digest([cve.id])
         self.queue_digest({
             "type": "cve", "id": cve.id, "cvss": cve.cvss, "level": int(level),
             "products": [p.name for p in products], "label": ins.label, "impact": ins.impact,

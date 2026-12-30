@@ -210,3 +210,17 @@ def test_failed_action_is_rolled_back_retried_then_dropped(tmp_path, monkeypatch
     use_queue(monkeypatch, Queue({ACTION_ID: payload("mute", targets, 7)}))  # déposée il y a longtemps
     assert process_actions(bot) == 0
     assert ACTION_ID in bot.state["applied_actions"]
+
+
+def test_absent_then_present(tmp_path, monkeypatch):
+    bot = make_bot(tmp_path)
+    bot.dry_run = False
+    second = "1700000000001-a1b2c3d4"
+    queue = Queue({ACTION_ID: payload("absent", ["pluginsGLPI  GenericObject"])})
+    use_queue(monkeypatch, queue)
+    assert process_actions(bot) == 1
+    assert list(bot.state["absent"]) == ["pluginsGLPI GenericObject"]
+    assert bot.state.is_absent("pluginsglpi genericobject") and not bot.state.is_absent("GLPI")
+    queue.files[second] = payload("present", ["PLUGINSGLPI genericobject"], action_id=second)
+    assert process_actions(bot) == 1
+    assert bot.state["absent"] == {}

@@ -6,6 +6,8 @@ import { clear, markDone, mute, row, selectionBar, sev } from "../rows.js";
 import { BUCKETS, byDeadline, deadlines } from "../deadline.js";
 import * as visit from "../visit.js";
 import { gestureHint } from "../swipe.js";
+import { plan } from "../priority.js";
+import { priorities } from "../now.js";
 
 const opened = new Set();
 const more = new Map();
@@ -16,6 +18,8 @@ let allKev = false;
 let allUpdates = false;
 let expanded = false;
 let order = "risk";
+let laterOpen = false;
+let lastParams = "";
 
 function groups(items) {
   const map = new Map();
@@ -175,8 +179,39 @@ function atlas(list, prod, set) {
 
 export function render(root, params) {
   const redraw = () => S.redraw();
-  const all = S.view.todo;
+  const { todo } = S.view;
+  const { now } = plan(todo);
+  const urgent = new Set(now.flatMap(t => t.list));
   const p = new URLSearchParams(params);
+  const incoming = params && params !== lastParams;
+  if (incoming) laterOpen = true;
+  lastParams = params;
+  const run = S.view.health.last_run;
+  const late = !run || Date.now() - new Date(run) > 36e5;
+  const jump = () => document.getElementById("later-toggle")?.scrollIntoView({ block: "start" });
+  add(root,
+    h("header", { class:"deskhead" }, h("div", {}, h("h1", {}, "À traiter"),
+      h("p", { class:"lead" }, todo.length ? `${plural(todo.length,"faille")} en 30 jours.` : "Rien en attente. Le bot te préviendra dès qu’une faille touche tes produits.",
+        late && [" ", h("a", { id: "late", href: "#/sante" }, run ? `Le bot n'a pas tourné depuis ${age(run).replace("il y a ", "")}` : "Le bot n'a pas encore tourné"), " : des failles récentes peuvent manquer."]))),
+    priorities(now, urgent.size));
+  if (!todo.length) return;
+  const body = h("div", { id: "later-content", hidden: !laterOpen });
+  add(root, h("section", { class: "later" },
+    h("h2", {}, h("button", { id: "later-toggle", "aria-expanded": String(laterOpen), "aria-controls": body.id,
+      onclick: () => {
+        laterOpen = !laterOpen;
+        clear();
+        redraw();
+        if (laterOpen) jump();
+      } }, icon("chevron"), "Plus tard", h("span", {}, plural(todo.length - urgent.size, "faille")))),
+    body));
+  if (!laterOpen) return;
+  if (incoming) queueMicrotask(jump);
+
+  // Les liens directs (palette, raccourcis) portent sur toute la liste. En ouvrant
+  // « Plus tard » à la main, on conserve le tri du bot, sans les priorités du haut.
+  const include = Boolean(params) && p.get("liste") !== "reste";
+  const all = include ? todo : todo.filter(c => !urgent.has(c));
   const prod = p.get("prod");
   const remoteOnly = p.has("rem");
   const fresh = p.has("new");
@@ -185,10 +220,14 @@ export function render(root, params) {
   const [mode,,matches] = scopes.find(([v]) => v === p.get("focus")) || scopes[0];
   const set = (key, value, stay = false) => {
     if (value) p.set(key,value); else p.delete(key);
+    if (key !== "liste" && !include) p.set("liste", "reste");
+    if (include && !p.size) p.set("liste", "tout");
+    if (p.size === 1 && p.get("liste") === "reste") p.delete("liste");
     clear();
-    S.filters(p.toString());
+    lastParams = p.toString();
+    S.filters(lastParams);
     redraw();
-    if (!stay) scrollTo(0,0);
+    if (!stay) jump();
   };
   const pool = all.filter(c => (!remoteOnly || c.remote) && (!fresh || visit.isRecent(c)));
   const local = pool.filter(c => !prod || labels(c).includes(prod));
@@ -203,22 +242,22 @@ export function render(root, params) {
   const filtered = Boolean(prod || mode || fresh);
   const kevShown = allKev || filtered || due || kev.length <= FIRST + 2 ? kev.length : FIRST;
   const upsShown = allUpdates || ups.length <= UPDATES + 3 ? ups.length : UPDATES;
-  const run = S.view.health.last_run;
-  const late = !run || Date.now() - new Date(run) > 36e5;
   const heading = (label, n, extra) => h("div", {class:"queuehead"}, h("h2", {}, icon(label === "Exploitées" ? "mark" : "patch"), label, h("b", {}, n)), extra);
   const reveal = (id, label, first, open) => h("button", { id, class: "more", onclick: () => { open(); redraw(); document.getElementById(first)?.focus({ preventScroll: true }); } }, label);
   const views = rest.length > 0 && h("div", { class: "scopes views", role: "group", "aria-label": "Regrouper" },
     [["", "Par mise à jour"], ["produit", filtered ? "En liste" : "Par produit"]].map(([v, label]) =>
       h("button", { id: `vue-${v}`, "aria-pressed": String(byProduct === Boolean(v)), onclick: () => set("vue", v, true) }, label)));
   const flat = (list, fixes) => filtered ? h("ul", {class:"rows"}, list.map(c => row(c, { fix: fixes }))) : groups(list).map(g => group(g, redraw, fixes));
-  add(root,
-    h("header", { class:"deskhead" }, h("div", {}, h("h1", {}, "À traiter"),
-      h("p", { class:"lead" }, all.length ? `${plural(all.length,"faille")} en 30 jours.` : "Rien en attente. Le bot te préviendra dès qu’une faille touche tes produits.",
-        late && [" ", h("a", { id: "late", href: "#/sante" }, run ? `Le bot n'a pas tourné depuis ${age(run).replace("il y a ", "")}` : "Le bot n'a pas encore tourné"), " : des failles récentes peuvent manquer."])),
+  add(body,
+    h("div", { class:"deskhead" },
+      urgent.size > 0 && h("label", { class: "check" },
+        h("input", { id: "include-now", type: "checkbox", checked: include,
+          onchange: e => set("liste", e.target.checked ? "tout" : "reste") }),
+        `Inclure aussi les failles de « À faire maintenant » (${urgent.size})`),
       items.length > 0 && h("button", { id:"review", class:"primary", onclick:() => review(kev.length ? kev : items),
         "aria-label":kev.length ? `Passer en revue les failles exploitées (${kev.length})` : `Passer en revue les failles filtrées (${items.length})` },
         icon("play"), h("span", {}, "Revue", h("span", { class:"long" }, kev.length ? " des exploitées" : " des failles"), ` (${kev.length || items.length})`))),
-    all.length > 0 && news(all, fresh, set),
+    all.length ? news(all, fresh, set) : h("p", { class: "hint" }, "Toutes les failles sont déjà dans « À faire maintenant »."),
     all.length > 0 && h("div", { class:"desk" },
       atlas(pool.filter(matches), prod, set),
       h("div", { class:"queue" },
@@ -243,6 +282,10 @@ export function render(root, params) {
         nofix.length > 0 && !byProduct && h("section", { class:"nofix" }, heading("Sans version corrigée connue", nofix.length),
           h("p", { class:"hint" }, "Ouvre la fiche pour lire l'avis de l'éditeur."), flat(nofix, false)),
         rest.length > 0 && byProduct && h("section", {}, heading(filtered ? "Autres failles" : "Par produit", rest.length, views), flat(rest, true)),
-        !items.length && h("p", {class:"empty"}, "Aucune faille avec ces filtres. ", h("a", {href:"#/a-traiter"}, "Tout afficher")))),
-    selectionBar());
+        !items.length && h("p", {class:"empty"}, "Aucune faille avec ces filtres. ",
+          h("button", {id:"reset-todo",onclick:()=>{
+            clear(); S.filters(include ? "liste=tout" : ""); redraw(); jump();
+            document.getElementById("scope-")?.focus({ preventScroll: true });
+          }}, "Tout afficher")))),
+    S.view.canAct && selectionBar());
 }

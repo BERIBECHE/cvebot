@@ -8,6 +8,8 @@ const TYPES = {
   unmute: "Lever la sourdine",
   watch: "Suivre",
   unwatch: "Ne plus suivre",
+  absent: "Je n'ai pas ce produit",
+  present: "Remis dans les alertes",
   threshold: "Seuil d'alerte",
 };
 

@@ -64,7 +64,7 @@ export function toggle(ids, on) {
 }
 
 // Phrase passe-partout de la CISA : dite une fois en tête de section, pas sur chaque ligne
-const GENERIC = /^Appliquer le correctif de l'éditeur, ou cesser/;
+export const GENERIC = /^Appliquer le correctif de l'éditeur, ou cesser/;
 
 export function row(c, { fix = true, kev = true } = {}) {
   const due = dueOf(c);

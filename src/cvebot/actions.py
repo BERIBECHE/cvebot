@@ -13,7 +13,7 @@ from .web.action_queue import ACTION_ID_RE, ActionQueue
 from .web.validation import valid_created_at, validate_action
 
 log = logging.getLogger(__name__)
-TOUCHED = ("handled", "mutes", "extra_watch", "removed_watch", "threshold_override")
+TOUCHED = ("handled", "mutes", "extra_watch", "removed_watch", "threshold_override", "absent")
 GIVE_UP_AFTER = 3600  # secondes : une action qui échoue encore après ce délai est abandonnée
 
 
@@ -101,6 +101,10 @@ def _apply(bot, action: Dict[str, Any]) -> None:
     elif kind == "unmute":
         for target in targets:
             cmd_unmute(bot, target)
+    elif kind == "absent":
+        bot.state.set_absent(targets[0])
+    elif kind == "present":
+        bot.state.set_present(targets[0])
     elif kind == "watch":
         cmd_watch(bot, targets[0])
     elif kind == "unwatch":

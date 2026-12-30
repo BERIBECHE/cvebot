@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 SEEN_RETENTION_DAYS = 120
 HISTORY_RETENTION_DAYS = 21  # deux semaines pleines, pour comparer dans le bilan
@@ -36,6 +36,7 @@ DEFAULTS: Dict[str, Any] = {
     "handled": {},          # CVE -> iso du tap « ✅ Traité »
     "applied_actions": [],  # derniers identifiants lus dans la file web
     "history": [],          # [{ts, id, level}] alertes envoyées
+    "absent": {},           # logiciel que l'utilisateur n'a pas : libellé affiché -> iso (sans limite de durée)
     "mutes": {},            # clé (produit ou CVE, en minuscules) -> iso fin
     "extra_watch": [],
     "removed_watch": [],
@@ -47,6 +48,11 @@ DEFAULTS: Dict[str, Any] = {
     "translations": {},     # cache DeepL : sha1(texte) -> traduction
     "vendor_state": {"msrc_docs": {}, "msrc_seen": {}, "fortinet_seen": [], "cisco_seen": []},
 }
+
+
+def label_key(label: Any) -> str:
+    """Libellé d'alerte comparable : casse et espaces ignorés, rien d'autre n'est rapproché."""
+    return " ".join(str(label or "").split()).lower()
 
 
 class State:
@@ -75,6 +81,26 @@ class State:
 
     def unmute(self, key: str) -> bool:
         return self.data["mutes"].pop(key.lower(), None) is not None
+
+    # --- logiciels absents du parc ---
+    def is_absent(self, label: Optional[str]) -> bool:
+        key = label_key(label)
+        return bool(key) and any(label_key(x) == key for x in self.data["absent"])
+
+    def set_absent(self, label: str, at: Optional[datetime] = None) -> None:
+        if not self.is_absent(label):
+            self.data["absent"][" ".join(label.split())] = iso(at or now_utc())
+
+    def set_present(self, label: str) -> None:
+        self.data["absent"] = {k: v for k, v in self.data["absent"].items() if label_key(k) != label_key(label)}
+
+    # --- digest ---
+    def drop_digest(self, cve_ids: Iterable[str]) -> None:
+        """Retire du prochain digest des CVE qui viennent de partir en alerte."""
+        ids = set(cve_ids)
+        self.data["pending_digest"] = [
+            p for p in self.data["pending_digest"] if p.get("type") != "cve" or p.get("id") not in ids
+        ]
 
     # --- historique ---
     def record_alert(self, cve_id: str, level: int, at: Optional[datetime] = None) -> None:

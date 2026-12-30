@@ -371,6 +371,24 @@ def create_app(
             "action": insight["action"],
         })
 
+    @app.post("/api/check-versions")
+    def api_check_versions():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or set(body) != {"cves", "version", "product"}:
+            return _json_error("invalid", "Données invalides.", 400)
+        cves, version, product = body["cves"], body["version"], body["product"]
+        if (
+            not isinstance(cves, list) or not 1 <= len(cves) <= 40
+            or any(not isinstance(c, str) or not CVE_ID_RE.fullmatch(c) for c in cves)
+        ):
+            return _json_error("invalid", "Liste de CVE invalide.", 400)
+        if not isinstance(version, str) or len(version) > 60 or not VERSION_RE.fullmatch(version):
+            return _json_error("invalid", "Version invalide.", 400)
+        if not isinstance(product, str) or not 1 <= len(product.strip()) <= 200:
+            return _json_error("invalid", "Produit invalide.", 400)
+        ids = list(dict.fromkeys(c.upper() for c in cves))
+        return jsonify({"version": version, "results": web_data.check_versions(ids, version, product)})
+
     @app.post("/api/actions")
     def api_create_action():
         if not action_queue.configured:

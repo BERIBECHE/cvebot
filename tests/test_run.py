@@ -201,3 +201,36 @@ def test_digest_escalation_on_epss(bot, monkeypatch):
     texts = [m["text"] for m in bot.tg.messages]
     assert any("Escalade" in t and "\n🔴 <b>" in t for t in texts)
     assert "Ta veille du" in texts[-1] and "À traiter en priorité" in texts[-1]
+
+
+def test_escalated_cve_leaves_the_digest(bot, monkeypatch):
+    low = nvd_item("CVE-2026-1001", desc="Zabbix XSS", cpe="cpe:2.3:a:zabbix:zabbix:*:*:*:*:*:*:*:*", score=5.4,
+                   vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N")
+    other = {**low, "cve": {**low["cve"], "id": "CVE-2026-1002"}} if "cve" in low else {**low, "id": "CVE-2026-1002"}
+    run_with(bot, [low, other], monkeypatch)
+    assert {p["id"] for p in bot.state["pending_digest"]} == {"CVE-2026-1001", "CVE-2026-1002"}
+    kev = {"CVE-OLD-KEV": {}, "CVE-2026-1001": {"cveID": "CVE-2026-1001", "dueDate": "2027-01-01"}}
+    run_with(bot, [low, other], monkeypatch, kev=kev)
+    assert len(bot.tg.messages) == 1 and "CVE-2026-1001" in bot.tg.messages[0]["text"]
+    assert [p["id"] for p in bot.state["pending_digest"]] == ["CVE-2026-1002"]
+
+
+def test_quiet_hours_replace_the_old_digest_entry(bot, monkeypatch):
+    bot.state["pending_digest"] = [{"type": "cve", "id": "CVE-2026-1000", "cvss": 5.0, "products": [], "label": "x", "impact": "", "desc": ""}]
+    bot.is_quiet = lambda now: True
+    run_with(bot, [nvd_item("CVE-2026-1000")], monkeypatch)
+    assert [(p["id"], p.get("level")) for p in bot.state["pending_digest"]] == [("CVE-2026-1000", 2)]
+
+
+def test_absent_software_never_alerts_even_exploited(bot, monkeypatch):
+    item = nvd_item("CVE-2026-2000")
+    run_with(bot, [item], monkeypatch)
+    label = bot.state["seen"]["CVE-2026-2000"]["label"]
+    bot.state.set_absent(label.upper())
+    kev = {"CVE-OLD-KEV": {}, "CVE-2026-2000": {"cveID": "CVE-2026-2000", "dueDate": "2026-12-30"}}
+    run_with(bot, [item, nvd_item("CVE-2026-2001")], monkeypatch, kev=kev)
+    assert bot.tg.messages == []
+    assert bot.top_items(datetime.now(timezone.utc) - timedelta(days=7)) == []
+    bot.state.set_present(label)
+    run_with(bot, [nvd_item("CVE-2026-2001")], monkeypatch, kev=kev)
+    assert len(bot.tg.messages) == 1

@@ -4,6 +4,8 @@ from __future__ import annotations
 import html
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -19,7 +21,7 @@ from ..scorer import thresholds
 from ..sources.cveorg import fetch_one as fetch_cveorg_one
 from ..sources.kev import fetch_kev
 from ..sources.nvd import NVD_URL, parse_cve
-from ..state import now_utc, parse_iso
+from ..state import label_key, now_utc, parse_iso
 from ..translate import _key
 from .validation import CVE_ID_RE
 
@@ -62,6 +64,20 @@ def _valid_date(value: Any) -> Optional[str]:
         return value
     except (ValueError, TypeError):
         return None
+
+
+# « Grafana OSS » et « Grafana Enterprise », « MySQL Server » : même logiciel, même numérotation
+EDITIONS = {"oss", "enterprise", "community", "edition", "server", "library"}
+
+
+def same_software(declared: str, label: str) -> bool:
+    """Le nom déclaré par l'éditeur est-il celui de l'alerte, à l'éditeur ou l'édition près ?"""
+    a, b = label_key(declared).split(), label_key(label).split()
+    if not a or not b:
+        return False
+    if a == b or [w for w in a if w not in EDITIONS] == b:
+        return True
+    return len(a) >= 2 and b[-len(a):] == a  # « Service Provider Console » pour « Veeam Service Provider Console »
 
 
 LOOKUP_TTL = 600   # une fiche rouverte, ou suivie d'un test de version, n'est pas relue
@@ -138,6 +154,9 @@ class WebData:
             if isinstance(h, dict) and isinstance(h.get("id"), str) and h.get("level") in (2, 3)
             and _valid_date(h.get("ts")) and parse_iso(h["ts"]) > cutoff
         }
+        absent = state.get("absent") if isinstance(state.get("absent"), dict) else {}
+        absent_keys = {label_key(plain_text(x)) for x in absent}
+        followed = {plain_text(p.name) for p in watchlist.products} | {"Microsoft"}
         cves_by_id = {item["id"]: item for item in cves}
         todo = []
         for item in cves:
@@ -149,6 +168,8 @@ class WebData:
                 item["level"] < 2 or item["handled_at"]
                 or self._active_mute(mutes.get(item["id"].lower()))
                 or products_muted or microsoft_muted
+                or label_key(item["label"]) in absent_keys
+                or (item["products"] and not followed.intersection(item["products"]))  # plus suivi
             ):
                 continue
             if not item["products"] and "microsoft" not in item["label"].lower():
@@ -242,6 +263,10 @@ class WebData:
                 "threshold_override": self._number(state.get("threshold_override")),
             },
             "mutes": active_mutes,
+            "absent": [
+                {"label": plain_text(k), "since": _valid_date(v)}
+                for k, v in sorted(absent.items(), key=lambda kv: label_key(kv[0])) if isinstance(k, str)
+            ],
             "pending_actions": pending_actions,
         }
 
@@ -294,6 +319,25 @@ class WebData:
                 self._lookups.clear()
             self._lookups[cve_id] = (time.monotonic() + LOOKUP_TTL, cve)
         return cve
+
+    def check_versions(self, cve_ids: List[str], version: str, product: str) -> List[Dict[str, str]]:
+        """Compare une version à plusieurs fiches cve.org. La version n'est ni conservée ni journalisée."""
+        from ..answers import version_status
+
+        def status(cve_id: str) -> str:
+            until, cve = self._lookups.get(cve_id, (0.0, None))
+            if cve is None or time.monotonic() >= until:
+                cve = fetch_cveorg_one(self.session, cve_id)
+            if cve is None:
+                return "unknown"
+            # Une alerte « Redis » peut viser symfony/redis-messenger, qui a sa propre numérotation :
+            # seules les plages du logiciel lui-même comptent, sinon on ne conclut pas
+            named = [r for r in cve.ranges if same_software(r[0], product)]
+            result = version_status(replace(cve, ranges=named), version)
+            return "affected" if result is True else "safe" if result is False else "unknown"
+
+        with ThreadPoolExecutor(8) as pool:
+            return [{"cve": i, "status": s} for i, s in zip(cve_ids, pool.map(status, cve_ids))]
 
     def _lookup(self, cve_id: str) -> Optional[CVE]:
         cve = fetch_cveorg_one(self.session, cve_id)

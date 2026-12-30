@@ -63,6 +63,7 @@ Accepte `If-None-Match` (réponse 304). L'interface le relit toutes les 60 s et 
     "threshold_override": null
   },
   "mutes": [{"key": "microsoft", "until": "…"}],
+  "absent": [{"label": "pluginsGLPI genericobject", "since": "…"}],
   "pending_actions": [{"id": "…", "type": "done", "targets": ["CVE-…"], "value": null, "created_at": "…"}]
 }
 ```
@@ -71,6 +72,9 @@ Accepte `If-None-Match` (réponse 304). L'interface le relit toutes les 60 s et 
 - `label`, `impact`, `fix` peuvent être des chaînes vides : afficher alors `products[0]`, et rien pour les autres.
 - `todo` : CVE 🔴/🟠 signalées depuis 30 jours, ni traitées ni en sourdine, sur un produit suivi (ou Microsoft),
   déjà triées : exploitées, niveau, à distance sans compte, CVSS.
+  Un logiciel de `absent` ou un produit retiré du suivi n'y figure plus.
+- `absent` : logiciels que l'utilisateur n'a pas (« Je n'ai pas ce produit »), sans limite de durée. La comparaison
+  porte sur le `label` exact, sans tenir compte de la casse. Le bot n'alerte plus dessus, même si la faille est exploitée.
 - `pending_actions` : déposées mais pas encore appliquées. `cves` et `watchlist` montrent l'état **confirmé** par le bot ;
   c'est l'interface qui superpose les actions en attente.
 
@@ -103,6 +107,14 @@ Corps `{"cve": "CVE-…", "version": "2.4.0"}`. Réponse
 `{"cve": "…", "version": "2.4.0", "status": "affected|safe|unknown", "message": "…", "action": "… ou vide"}`.
 La version décrit le parc de l'utilisateur : jamais dans une URL, jamais enregistrée ni journalisée.
 
+## `POST /api/check-versions`
+
+La même vérification pour 1 à 40 CVE d'un logiciel : `{"cves": ["CVE-…"], "version": "2.4.0", "product": "macOS"}`.
+Réponse `{"version": "2.4.0", "results": [{"cve": "CVE-…", "status": "affected|safe|unknown"}]}`.
+Seules les plages du logiciel `product` (le `label` de la faille) sont comparées, à l'éditeur ou l'édition près : une alerte
+« Redis » peut viser un module Symfony, numéroté autrement. Aucune plage à ce nom : `unknown`. `safe` = hors des plages déclarées touchées.
+Fiche illisible ou plages incomplètes : `unknown`, jamais `safe`. Le classement qui suit est une action `done` ordinaire.
+
 ## Actions
 
 `POST /api/actions` → 202 `{"action": {id, type, targets, value, created_at}}` (même forme que `pending_actions`).
@@ -113,6 +125,7 @@ La version décrit le parc de l'utilisateur : jamais dans une URL, jamais enregi
 | `mute` | 1 à 100 ID CVE, produits suivis, ou `Microsoft`, `Fortinet`, `Cisco` | jours, 1 à 365 |
 | `unmute` | comme `mute` | `null` |
 | `watch`, `unwatch` | 1 nom de produit (2 à 60 caractères) | `null` |
+| `absent`, `present` | 1 libellé de logiciel (2 à 200 caractères) ; `absent` refuse un produit suivi ou un éditeur entier | `null` |
 | `threshold` | `[]` | 0 à 10, ou `null` pour revenir au réglage par défaut |
 
 `DELETE /api/actions/<id>` annule une action pas encore appliquée : `{"deleted": true}`, ou 404 si le bot l'a déjà prise.

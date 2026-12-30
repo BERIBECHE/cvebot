@@ -23,6 +23,7 @@ from ..state import iso, now_utc
 from .action_queue import ACTION_ID_RE, ActionQueue, QueueConflict, QueueUnavailable, REPO_RE
 from .data import WebData, plain_text
 from .state_source import StateSource, StateUnavailable
+from ..versions import INSTALLED_RE as VERSION_RE
 from .validation import CVE_ID_RE, valid_created_at, validate_action
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -35,7 +36,6 @@ ALLOWLIST = {
     ("POST", "/api/login"),
     ("POST", "/api/logout"),
 }
-VERSION_RE = re.compile(r"^[vV]?\d+(?:\.\d+){1,6}$")
 
 
 def _load_dotenv(path: str) -> None:
@@ -357,9 +357,7 @@ def create_app(
         cve = web_data.lookup_cve(cve_id.upper())
         if cve is None:
             return _json_error("not_found", "CVE introuvable.", 404)
-        from ..answers import version_status
-        status_value = version_status(cve, version)
-        status = "affected" if status_value is True else "safe" if status_value is False else "unknown"
+        status = web_data.check_one(state, cve, version)
         insight = web_data.cve_view(state, cve)
         message = {
             "affected": "Cette version est dans une plage déclarée touchée.",

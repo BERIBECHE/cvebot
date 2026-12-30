@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time as dtime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -38,9 +39,10 @@ from .formatter import (
     unwatch_rows,
 )
 from .insights import build as build_insight
-from .insights import Insight, classify
+from .insights import UNIDENTIFIED, Insight, classify
 from .matcher import Product, Watchlist, is_cloud_only, only_mentioned
 from .models import CVE, Level
+from .naming import also_hits
 from .scorer import effective, is_urgent, score, thresholds
 from .sources.certfr import fetch_certfr
 from .sources.cveorg import fetch_new as fetch_cveorg
@@ -48,7 +50,7 @@ from .sources.cveorg import fetch_one as fetch_cveorg_one
 from .sources.epss import fetch_epss
 from .sources.kev import fetch_kev
 from .sources.nvd import NVDClient
-from .state import State, iso, now_utc, parse_iso
+from .state import State, iso, label_key, now_utc, parse_iso
 from .sources.vendors import Advisory, MsVuln, fetch_cisco, fetch_fortinet, fetch_msrc_doc, msrc_latest_docs
 from .telegram import TelegramClient
 from .translate import Translator, _key
@@ -64,6 +66,8 @@ CVEORG_FIRST = timedelta(hours=2)
 LATE_NEWS = timedelta(hours=48)        # CVE « ancienne » repérée tard : digest plutôt qu'alerte  # premier lancement : on ne remonte pas tout l'historique
 ESCALATION_WINDOW = timedelta(days=30)
 PATCH_TUESDAY_MIN = 10
+NAMES_PER_RUN = 40
+NAME_TRIES = 3
 CVE_IN_TEXT = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 VENDOR_CNA = {"fortinet.com": "Fortinet", "cisco.com": "Cisco", "microsoft.com": "Microsoft"}
 # L'éditeur signale une exploitation active (« Cisco is not aware of… » ne doit pas compter)
@@ -187,7 +191,10 @@ class Bot:
 
     def is_absent(self, cve: CVE, products: List[Product]) -> bool:
         """Logiciel écarté par « Je n'ai pas ce produit » : comparé au libellé que l'alerte afficherait."""
-        return bool(self.state["absent"]) and self.state.is_absent(build_insight(cve, products).label)
+        if not self.state["absent"]:
+            return False
+        label = build_insight(cve, products).label
+        return self.state.is_absent(label) and not also_hits(label, cve.declared, products)
 
     @staticmethod
     def published_before(cve: CVE, limit) -> bool:
@@ -272,6 +279,8 @@ class Bot:
         self.add_versions(cve)
         ins = build_insight(cve, products, label=label)
         self.note_insight(cve.id, ins)
+        if self.is_absent(cve, products):  # le vrai nom n'est connu qu'une fois la fiche cve.org lue
+            return
         text, kb = format_cve(cve, level, ins, escalated)
         kb = kb + unwatch_rows([p.name for p in products], limit=1)
         self.tg.send(text, kb, silent=level < Level.CRITICAL)
@@ -285,7 +294,40 @@ class Bot:
         if rec:
             cve.versions, cve.fixed_versions = rec.versions, rec.fixed_versions
             cve.affected = cve.affected or rec.affected
+            cve.declared = rec.declared
             cve.ranges, cve.ranges_complete = rec.ranges, rec.ranges_complete
+
+    def refresh_names(self) -> int:
+        """Reprend sur cve.org le nom et le correctif des alertes enregistrées, quelques-unes à chaque passage.
+
+        L'alerte part souvent avant que l'éditeur ait publié sa déclaration : le nom deviné alors
+        (« Fortinet » pour PHP) faussait ensuite le tri et la vérification de version.
+        """
+        seen = self.state["seen"]
+        ids = [h["id"] for h in reversed(self.state["history"]) if h["level"] >= Level.HIGH]
+        todo = [i for i in dict.fromkeys(ids) if i in seen and not seen[i].get("kev") and seen[i].get("named", 0) < NAME_TRIES][:NAMES_PER_RUN]
+        if not todo:
+            return 0
+        with ThreadPoolExecutor(8) as pool:
+            records = list(pool.map(lambda i: fetch_cveorg_one(self.session, i), todo))
+        changed = 0
+        for cid, rec in zip(todo, records):
+            entry = seen[cid]
+            if rec is None:
+                entry["named"] = entry.get("named", 0) + 1  # après quelques essais, on garde le nom actuel
+                continue
+            entry["named"] = NAME_TRIES
+            old = entry.get("label") or ""
+            if self.state.is_absent(old):
+                continue  # écarté sous ce nom : le renommer le ferait revenir
+            products = [p for p in self.watchlist.products if p.name in entry.get("products", [])]
+            ins = build_insight(rec, products)
+            if ins.label and ins.label != UNIDENTIFIED and label_key(ins.label) != label_key(old):
+                entry["label"] = ins.label
+                changed += 1
+            if ins.fixed_versions:
+                entry["fix"] = ins.action
+        return changed
 
     def lookup(self, cve_id: str) -> Optional[CVE]:
         """Fiche complète d'une CVE : cve.org (rapide, à jour), la NVD seulement si la fiche ou le score manque."""
@@ -300,6 +342,7 @@ class Bot:
                 if cve is not None:
                     nvd.versions, nvd.fixed_versions, nvd.affected = cve.versions, cve.fixed_versions, cve.affected
                     nvd.ranges, nvd.ranges_complete = cve.ranges, cve.ranges_complete
+                    nvd.declared = cve.declared
                 cve = nvd
         if cve is not None:
             self.enrich([cve])
@@ -589,6 +632,7 @@ class Bot:
                     n.cvss, n.cvss_version, n.cvss_vector, n.cvss_source = c.cvss, c.cvss_version, c.cvss_vector, c.cvss_source
                 if n is not None:
                     n.versions, n.fixed_versions, n.affected = c.versions, c.fixed_versions, n.affected or c.affected
+                    n.declared = c.declared
             stats["cveorg"] = len(org)
 
         for cid in sorted(new_kev)[:25]:
@@ -709,6 +753,8 @@ class Bot:
             self.state["last_digest"] = day
             if datetime.fromisoformat(day).weekday() == 0:  # lundi : bilan de la semaine écoulée, en image
                 self.guard("Bilan", self.send_bilan, True)
+
+        self.guard("cve.org (noms)", self.refresh_names)
 
         # 8. Sauvegarde
         if nvd_ok:

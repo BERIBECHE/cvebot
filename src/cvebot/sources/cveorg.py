@@ -196,6 +196,7 @@ def parse_record(rec: Dict) -> Optional[CVE]:
         cwes=cwes,
         references=[{"url": r["url"], "tags": [NVD_TAGS.get(t, t) for t in r.get("tags", [])]} for r in cna.get("references", []) if r.get("url")],
         affected=affected,
+        declared=[a for a in cna.get("affected", []) or [] if isinstance(a, dict)],
         versions=versions,
         fixed_versions=fixed,
         ranges=ranges,

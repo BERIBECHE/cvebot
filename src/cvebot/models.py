@@ -44,6 +44,7 @@ class CVE:
     ranges: List[Tuple[str, str, str, bool]] = field(default_factory=list)  # (produit, dès, jusqu'à, borne incluse)
     ranges_complete: bool = False  # toutes les versions déclarées ont pu être lues
     affected: List[str] = field(default_factory=list)  # « éditeur produit » déclarés par le CNA (cve.org)
+    declared: List[Dict] = field(default_factory=list)  # « affected » brut de cve.org : noms et versions exacts
     epss: Optional[float] = None
     epss_percentile: Optional[float] = None
     kev: Optional[Dict] = None  # entrée du catalogue CISA KEV

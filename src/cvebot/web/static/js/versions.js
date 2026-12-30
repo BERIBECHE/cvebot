@@ -4,8 +4,8 @@ import { checkVersion } from "./priority.js";
 import { markDone } from "./rows.js";
 
 export const versionInput = (id) => h("input", {
-  id, name: "version", required: true, maxlength: 60, pattern: "[vV]?\\d+(\\.\\d+){1,6}",
-  title: "Des chiffres séparés par des points, par exemple 2.4.1", placeholder: "2.4.1", autocomplete: "off",
+  id, name: "version", required: true, maxlength: 60, pattern: "[vV]?\\d+((\\.|-h?|p)\\d+){1,6}",
+  title: "Par exemple 2.4.1, 14.1-73.64 ou 2.5.0p21", placeholder: "2.4.1", autocomplete: "off",
 });
 
 subscribe(() => {

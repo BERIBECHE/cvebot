@@ -234,3 +234,31 @@ def test_absent_software_never_alerts_even_exploited(bot, monkeypatch):
     bot.state.set_present(label)
     run_with(bot, [nvd_item("CVE-2026-2001")], monkeypatch, kev=kev)
     assert len(bot.tg.messages) == 1
+
+
+def test_names_are_refreshed_from_the_vendor_record(bot, monkeypatch):
+    from cvebot.models import CVE
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    base = {"level": 2, "cvss": 8.0, "epss": None, "kev": False, "products": ["Fortinet"], "desc": "", "ts": now, "label": "Fortinet", "fix": ""}
+    ids = [f"CVE-2026-1000{i}" for i in range(1, 5)]
+    for i in ids:
+        bot.state["seen"][i] = dict(base)
+        bot.state.record_alert(i, 2)
+    bot.state["seen"][ids[1]]["kev"] = True           # nommée par la CISA : intacte
+    bot.state["seen"][ids[2]]["label"] = "Logiciel X"  # écarté sous ce nom : intact
+    bot.state.set_absent("Logiciel X")
+    php = {"vendor": "PHP Group", "product": "PHP", "defaultStatus": "unaffected", "versions": []}
+    calls = []
+
+    def fetch(_s, cid):
+        calls.append(cid)
+        return None if cid == ids[3] else CVE(id=cid, description="PHP bug", affected=["PHP Group PHP"], declared=[php], fixed_versions=["8.4.27"])
+
+    monkeypatch.setattr(main_mod, "fetch_cveorg_one", fetch)
+    assert bot.refresh_names() == 1
+    seen = bot.state["seen"]
+    assert [seen[i]["label"] for i in ids] == ["PHP", "Fortinet", "Logiciel X", "Fortinet"]
+    assert "8.4.27" in seen[ids[0]]["fix"]
+    for _ in range(5):
+        bot.refresh_names()
+    assert calls.count(ids[0]) == 1 and calls.count(ids[3]) == 3 and ids[1] not in calls

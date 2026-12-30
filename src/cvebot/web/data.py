@@ -5,7 +5,6 @@ import html
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -13,10 +12,12 @@ from urllib.parse import urlsplit
 import requests
 import yaml
 
+from .. import versions
 from ..formatter import pick_refs, truncate
 from ..insights import build as build_insight
 from ..matcher import Watchlist
 from ..models import CVE
+from ..naming import clean_name, entries_for
 from ..scorer import thresholds
 from ..sources.cveorg import fetch_one as fetch_cveorg_one
 from ..sources.kev import fetch_kev
@@ -66,20 +67,7 @@ def _valid_date(value: Any) -> Optional[str]:
         return None
 
 
-# « Grafana OSS » et « Grafana Enterprise », « MySQL Server » : même logiciel, même numérotation
-EDITIONS = {"oss", "enterprise", "community", "edition", "server", "library"}
-
-
-def same_software(declared: str, label: str) -> bool:
-    """Le nom déclaré par l'éditeur est-il celui de l'alerte, à l'éditeur ou l'édition près ?"""
-    a, b = label_key(declared).split(), label_key(label).split()
-    if not a or not b:
-        return False
-    if a == b or [w for w in a if w not in EDITIONS] == b:
-        return True
-    return len(a) >= 2 and b[-len(a):] == a  # « Service Provider Console » pour « Veeam Service Provider Console »
-
-
+STATUS = {True: "affected", False: "safe", None: "unknown"}
 LOOKUP_TTL = 600   # une fiche rouverte, ou suivie d'un test de version, n'est pas relue
 KEV_TTL = 3600
 
@@ -322,22 +310,23 @@ class WebData:
 
     def check_versions(self, cve_ids: List[str], version: str, product: str) -> List[Dict[str, str]]:
         """Compare une version à plusieurs fiches cve.org. La version n'est ni conservée ni journalisée."""
-        from ..answers import version_status
-
         def status(cve_id: str) -> str:
             until, cve = self._lookups.get(cve_id, (0.0, None))
             if cve is None or time.monotonic() >= until:
                 cve = fetch_cveorg_one(self.session, cve_id)
             if cve is None:
                 return "unknown"
-            # Une alerte « Redis » peut viser symfony/redis-messenger, qui a sa propre numérotation :
-            # seules les plages du logiciel lui-même comptent, sinon on ne conclut pas
-            named = [r for r in cve.ranges if same_software(r[0], product)]
-            result = version_status(replace(cve, ranges=named), version)
-            return "affected" if result is True else "safe" if result is False else "unknown"
+            # Seules les déclarations du logiciel lui-même comptent, sinon on ne conclut pas
+            return STATUS[versions.status(entries_for(cve.declared, product), version)]
 
         with ThreadPoolExecutor(8) as pool:
             return [{"cve": i, "status": s} for i, s in zip(cve_ids, pool.map(status, cve_ids))]
+
+    def check_one(self, state: Dict[str, Any], cve: CVE, version: str) -> str:
+        """Depuis la fiche, qui affiche le nom du logiciel : s'il n'y en a qu'un, c'est de lui qu'on parle."""
+        entries = entries_for(cve.declared, self.cve_view(state, cve)["label"])
+        names = {label_key(clean_name(str(a.get("vendor") or ""), str(a.get("product") or ""))) for a in cve.declared}
+        return STATUS[versions.status(entries or (cve.declared if len(names) == 1 else []), version)]
 
     def _lookup(self, cve_id: str) -> Optional[CVE]:
         cve = fetch_cveorg_one(self.session, cve_id)
@@ -350,6 +339,7 @@ class WebData:
                     nvd.affected = cve.affected
                     nvd.ranges = cve.ranges
                     nvd.ranges_complete = cve.ranges_complete
+                    nvd.declared = cve.declared
                 cve = nvd
         if cve is None:
             return None
@@ -436,7 +426,9 @@ class WebData:
             "check": html_text(insight.check),
             "versions": [plain_text(x) for x in cve.versions],
             "fixed_versions": [plain_text(x) for x in cve.fixed_versions],
-            "version_check": bool(cve.ranges),
+            "version_check": any(
+                v.get("status") == "affected" and versions.zones(v) for a in cve.declared for v in a.get("versions") or []
+            ),
             "links": links,
             "handled_at": _valid_date((state.get("handled") if isinstance(state.get("handled"), dict) else {}).get(cve.id)),
             "muted_until": _valid_date((state.get("mutes") if isinstance(state.get("mutes"), dict) else {}).get(cve.id.lower())),

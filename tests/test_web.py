@@ -96,8 +96,10 @@ class FakeData(WebData):
     def lookup_cve(self, cve_id):
         return CVE(
             id=cve_id, description="A SQL injection <script>bad()</script>",
-            cvss=8.2, ranges=[("Zabbix", "", "7.0.5", False)],
-            ranges_complete=True, references=[{"url": "javascript:alert(1)", "tags": ["Patch"]}],
+            cvss=8.2, ranges=[("Zabbix", "", "7.0.5", False)], ranges_complete=True,
+            declared=[{"vendor": "Zabbix", "product": "Zabbix", "defaultStatus": "unaffected",
+                       "versions": [{"status": "affected", "version": "0", "lessThan": "7.0.5"}]}],
+            references=[{"url": "javascript:alert(1)", "tags": ["Patch"]}],
         )
 
     def cve(self, state, cve_id):
@@ -602,17 +604,17 @@ def test_absent_refuses_watched_products_and_whole_vendors(monkeypatch, target, 
     ("iOS and iPadOS", "macOS", False), ("Console", "Veeam Service Provider Console", False), ("", "macOS", False),
 ])
 def test_same_software(declared, label, same):
-    from cvebot.web.data import same_software
+    from cvebot.naming import same_software
     assert same_software(declared, label) is same
 
 
 def test_check_versions_never_says_safe_for_another_software(monkeypatch, caplog):
     import cvebot.web.data as data_mod
     sheets = {
-        "CVE-2026-10001": CVE(id="CVE-2026-10001", description="", ranges=[("Redis", "", "8.0", False)], ranges_complete=True),
-        "CVE-2026-10002": CVE(id="CVE-2026-10002", description="", ranges=[("symfony/cache", "", "6.4", False)], ranges_complete=True),
-        "CVE-2026-10003": CVE(id="CVE-2026-10003", description="", ranges=[("Redis", "", "9.5", False)], ranges_complete=True),
-        "CVE-2026-10004": CVE(id="CVE-2026-10004", description="", ranges=[("Redis", "", "8.0", False)], ranges_complete=False),
+        "CVE-2026-10001": CVE(id="CVE-2026-10001", description="", declared=[{"product": "Redis", "defaultStatus": "unaffected", "versions": [{"status": "affected", "version": "0", "lessThan": "8.0"}]}]),
+        "CVE-2026-10002": CVE(id="CVE-2026-10002", description="", declared=[{"product": "symfony/cache", "defaultStatus": "unaffected", "versions": [{"status": "affected", "version": "0", "lessThan": "6.4"}]}]),
+        "CVE-2026-10003": CVE(id="CVE-2026-10003", description="", declared=[{"product": "Redis", "defaultStatus": "unaffected", "versions": [{"status": "affected", "version": "0", "lessThan": "9.5"}]}]),
+        "CVE-2026-10004": CVE(id="CVE-2026-10004", description="", declared=[{"product": "Redis", "defaultStatus": "unknown", "versions": [{"status": "affected", "version": "0", "lessThan": "8.0"}, {"status": "affected", "version": "toutes les anciennes"}]}]),
     }
     monkeypatch.setattr(data_mod, "fetch_cveorg_one", lambda s, cid: sheets.get(cid))
     client = configured_app(monkeypatch, local=True, data=WebData(CONFIG)).test_client()

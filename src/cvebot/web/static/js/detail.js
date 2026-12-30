@@ -1,7 +1,7 @@
 // Fiche d'une CVE, en panneau au-dessus de l'écran courant
-import { h, icon, day, link, name, percent, plural, score } from "./dom.js";
+import { h, icon, plural } from "./dom.js";
 import { S, act, api } from "./store.js";
-import { DUE } from "./deadline.js";
+import { overview, remedy, references } from "./fiche.js";
 import { markDone, mute, sev } from "./rows.js";
 import { excludeButton } from "./exclude.js";
 import { versionInput } from "./versions.js";
@@ -92,12 +92,13 @@ function controls(id) {
 }
 
 // Un trait par faille : plein = traitée, creux = sourdine, haut = fiche ouverte
-const progress = (id) => h("div", { class: "progress", "aria-hidden": "true" }, tour.map((k) => h("i", { class: `${fate(k)}${k === id ? " here" : ""}` })));
+const progress = (id) => h("div", { class: "progress", "aria-hidden": "true", vars: { "--steps": tour.length } },
+  tour.map((k) => h("i", { class: `${fate(k)}${k === id ? " here" : ""}` })));
 
 function bilan() {
   const [done, muted, out, left] = tally();
   const rest = tour.filter((id) => !fate(id));
-  return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
+  return h("aside", { class: "sheet bilan", role: "dialog", "aria-labelledby": "cve-title" },
     h("div", { class: "sheethead" }, h("span", {}, "Bilan de la revue"), h("a", { id: "sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la revue" }, icon("close"))),
     h("h2", { id: "cve-title", tabindex: "-1" }, left ? `Il reste ${plural(left, "faille")} à décider` : "Tout est décidé"),
     progress(null),
@@ -118,7 +119,6 @@ export async function open(id) {
   app.inert = true;
   current = id; detail = error = null;
   document.body.classList.add("with-panel");
-  if (root.firstChild) root.firstChild.scrollTop = 0;
   draw();
   document.getElementById("cve-title")?.focus({preventScroll:true});
   try {
@@ -133,25 +133,21 @@ export function draw() {
   const keep = document.getElementById("version-box"); // une version saisie survit à la mise à jour
   const focused = document.activeElement?.id;
   const same = root.querySelector("code")?.textContent === current;
-  const english = same && root.querySelector("details[open]");
+  const opened = same ? [...root.querySelectorAll("details[open] > summary")].map(s => s.id) : [];
   const caret = same && focused === "version" && [document.activeElement.selectionStart,document.activeElement.selectionEnd];
-  const top = root.firstChild?.scrollTop || 0;
-  if (over) {
-    root.replaceChildren(bilan());
-    if (focused && focused !== "cve-title") document.getElementById(focused)?.focus({ preventScroll: true });
-    return;
-  }
-  root.replaceChildren(view(keep));
-  if (english) root.querySelector("details")?.setAttribute("open","");
-  root.firstChild.scrollTop = top;
-  if (same && focused && root.contains(document.getElementById(focused))) document.getElementById(focused).focus({ preventScroll: true });
+  const top = (same || over) && root.querySelector(".sheetbody, .sheet.bilan")?.scrollTop;
+  const restoreFocus = root.contains(document.activeElement) && (same || over);
+  root.replaceChildren(over ? bilan() : view(keep));
+  for (const id of opened) document.getElementById(id)?.parentElement.setAttribute("open", "");
+  if (top) root.querySelector(".sheetbody, .sheet.bilan").scrollTop = top;
+  if (restoreFocus) (document.getElementById(focused) || document.getElementById("cve-title")).focus({ preventScroll: true });
   if (caret) document.getElementById("version")?.setSelectionRange(...caret);
 }
 
 function versionForm(id) {
   const out = h("div", { role: "status" });
   let request = 0;
-  return h("section", { id: "version-box", "data-for": id }, h("h3", {}, "Ma version est-elle touchée ?"),
+  return h("div", { id: "version-box", "data-for": id },
     h("form", { class: "inline", oninput:() => { request++; out.replaceChildren(); }, onsubmit: async (e) => {
       e.preventDefault();
       const currentRequest = ++request;
@@ -163,59 +159,53 @@ function versionForm(id) {
         const title = { affected: `${version} est touchée`, safe: `${version} n'est pas touchée`, unknown: `Impossible de trancher pour ${version}` }[data.status];
         out.replaceChildren(h("div", { class: `verdict ${data.status}` }, h("strong", {}, title), h("p", {}, data.message), data.status !== "safe" && data.action && h("p", {}, data.action)));
       } catch (x) { if (currentRequest === request) out.replaceChildren(h("p", { class: "bad" }, x.message)); }
-    } }, h("label", { class: "field" }, "Version installée", versionInput("version")), h("button", {id:"verify",class:"primary"}, "Vérifier")),
+    } }, h("label", { class: "field" }, "Version installée", versionInput("version")), h("button", {id:"verify"}, "Vérifier")),
     out, h("p", { class: "hint" }, "La version n'est ni enregistrée ni publiée."));
+}
+
+function decisions(c, muted) {
+  const id = current;
+  const state = tour && fate(id);
+  const can = c && S.view.canAct;
+  if (!tour && !can) return null;
+  const exclude = state !== "out" && excludeButton(c, "d-exclude", () => {
+    if (current !== id) return;
+    if (tour && !over) advance();
+    else document.getElementById("cve-title")?.focus();
+  });
+  return h("div", { class: "decide", role: "group", "aria-label": "Décision" },
+    can && (!state || state === "done") && (c.handled_at ?
+      h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir") :
+      h("button", { id: "d-done", class: "primary", title: "Raccourci : t", "aria-keyshortcuts": "t",
+        onclick: () => tour ? decide("done") : markDone([id]) }, icon("check"), "Traité")),
+    can && (!state || (state === "mute" && c.muted_until)) && (c.muted_until && muted ?
+      h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") :
+      h("button", { id: "d-mute", title: "Raccourci : s", "aria-keyshortcuts": "s", "aria-haspopup": "dialog",
+        onclick: () => tour ? decide("mute") : mute([id], id) }, icon("bell"), "Sourdine")),
+    tour && h("button", { id: "d-skip", class: "skipto", onclick: advance }, state ? "Suivante" : "Plus tard", icon("chevron")),
+    exclude);
 }
 
 function view(keep) {
   const id = current;
   const c = S.view.byId.get(id);
   const d = detail;
-  const base = d || c;
   const level = c?.level || d?.level;
-  const kev = d ? d.exploited || c?.kev : c?.kev;
   const muted = c && S.view.isMuted(c);
-  const fact = (k, v) => v && [h("dt", {}, k), h("dd", {}, v)];
-  const now = d ? d.priority : "";
-  const action = (d?.action || c?.fix || "").replace(DUE, "");
-  const due = c?.fix.match(DUE)?.[1];
-  const revised = d?.kev?.due_date && due && d.kev.due_date !== due;
-  const exclude = excludeButton(c, "d-exclude", () => {
-    if (current !== id) return;
-    if (tour && !over) advance();
-    else document.getElementById("cve-title")?.focus();
-  });
-  return h("aside", { class: "sheet", role: "dialog", "aria-labelledby": "cve-title" },
-    h("div", { class: "sheethead" }, h("code", {}, id), tour && controls(id), h("a", { id:"sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la fiche" }, icon("close"))),
-    h("h2", { id: "cve-title", tabindex: "-1" }, base ? `${d ? d.label : name(c)}${base.impact ? ` : ${base.impact}` : ""}` : id),
+  const form = d?.version_check && (keep?.dataset.for === id ? keep : versionForm(id));
+  return h("aside", { class: "sheet fiche", role: "dialog", "aria-labelledby": "cve-title" },
+    h("div", { class: "sheethead" },
+      h("div", { class: "identity" }, h("code", {}, id), level && sev(level)),
+      tour && controls(id),
+      h("a", { id:"sheet-close", class: "iconbtn", href: S.back || "#/a-traiter", "aria-label": "Fermer la fiche" }, icon("close"))),
     tour && progress(id),
-    base && h("p", { class: "meta" }, sev(level), h("span", {}, `CVSS ${score(base.cvss)}`), kev && h("strong", { class: "kev" }, "Exploitée"),
-      c?.handled_at && h("span", { class: "state" }, "Traitée"), muted && h("span", { class: "state" }, "En sourdine"), c?.pending && h("span", { class: "state wait" }, "en attente du bot"),
-      d && !d.tracked && h("span", { class: "state" }, "produit non suivi")),
-    !tour && c && S.view.canAct && h("div", { class: "actions" },
-      c.handled_at ? h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir") : h("button", { id: "d-done", class: "primary", onclick: () => markDone([id]) }, "Marquer traité"),
-      c.muted_until && muted ? h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver") : h("button", { id: "d-mute", onclick: () => mute([id], id) }, "Sourdine"),
-      exclude),
-    tour && (fate(id) === "out" ? h("p", { class: "hint" }, "Cette faille est sortie de la liste à traiter.") : exclude),
-    error && h("p", { class: "bad", role: "alert" }, `Fiche complète indisponible : ${error}`),
-    !d && !error && h("p", { class: "loading", role: "status" }, "Lecture de la fiche sur cve.org…"),
-    d?.version_check && (keep?.dataset.for === id ? keep : versionForm(id)),
-    base && h("section", { class: "do" }, h("h3", {}, "À faire"), h("dl", { class: "facts" },
-      fact("Quand", now && now[0].toUpperCase() + now.slice(1)), fact("Quoi", action), fact("En attendant", d?.shield),
-      fact("Échéance CISA", revised ? `La fiche indique le ${day(d.kev.due_date)}, l’alerte le ${day(due)}. Vérifie la date auprès de la CISA.` : (d?.kev?.due_date || due) && day(d?.kev?.due_date || due)),
-      d?.kev?.ransomware && fact("Attention", "utilisée par des ransomwares"),
-      fact("Versions touchées", d?.versions.length > 0 && d.versions.join(" ; ")), fact("Lire ta version", d?.check && h("code", {}, d.check)))),
-    base && h("section", {}, h("h3", {}, "Description"), h("p", { class: "desc", lang: base.lang }, d ? d.description : c.desc),
-      d && d.lang === "fr" && d.description_en && h("details", {}, h("summary", {id:"english"}, "Texte original en anglais"), h("p", { lang: "en" }, d.description_en))),
-    d && h("section", {}, h("h3", {}, "Détails techniques"), h("dl", { class: "facts" },
-      fact("Accès", d.access), fact("Exploit public", d.exploit_public ? "oui" : "aucun connu"), fact("Probabilité d'exploitation", d.epss != null && percent(d.epss)),
-      fact("CWE", d.cwes.join(", ")), fact("Vecteur", d.cvss_vector && h("code", { class: "wrap" }, d.cvss_vector)), fact("Signalée le", c?.ts && day(c.ts)), fact("Publiée le", d.published && day(d.published)), fact("Modifiée le", d.modified && day(d.modified)))),
-    d?.links.length > 0 && h("section", {}, h("h3", {}, "Liens"), h("ul", { class: "links" }, d.links.map((l) => h("li", {}, link(l.url, l.label))))),
-    tour && c && h("div", { class: "decide", role: "group", "aria-label": "Décision" },
-      S.view.canAct && !fate(id) && [
-        h("button", { id: "d-done", class: "primary", title: "Raccourci : t", onclick: () => decide("done") }, icon("check"), "Traité"),
-        h("button", { id: "d-mute", title: "Raccourci : s", onclick: () => decide("mute") }, icon("bell"), "Sourdine")],
-      S.view.canAct && fate(id) === "done" && h("button", { id: "d-done", onclick: () => act("undo", [id], null, `${id} de nouveau à traiter`) }, "Rouvrir"),
-      S.view.canAct && fate(id) === "mute" && c.muted_until && h("button", { id: "d-mute", onclick: () => act("unmute", [id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver"),
-      h("button", { id: "d-skip", class: "skipto", onclick: advance }, fate(id) ? "Suivante" : "Plus tard", icon("chevron"))));
+    h("div", { class: "sheetbody", id: "sheet-body", tabindex: "0", role: "region", "aria-label": "Fiche de la faille" },
+      overview(c, d, id),
+      h("p", { class: "states" },
+        c?.handled_at && h("span", {}, icon("check"), "Traitée"), muted && h("span", {}, icon("bell"), "En sourdine"),
+        c?.pending && h("span", {}, "En attente du bot"), d && !d.tracked && h("span", {}, "Produit non suivi"),
+        !S.view.canAct && h("span", {}, "Lecture seule"),
+        (tour ? fate(id) === "out" : !c) && h("span", {}, "Cette faille est hors de la liste à traiter.")),
+      remedy(c, d, error, form), references(c, d)),
+    decisions(c, muted));
 }

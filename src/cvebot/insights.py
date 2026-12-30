@@ -9,6 +9,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .knowledge import check_version, priority, shield
 from .matcher import only_mentioned
+from .naming import entries_for, refine
+from .versions import first_fixed, status as version_status
 
 # (clé, emoji, libellé, CWE, motif dans la description anglaise) — par ordre de gravité
 IMPACTS: List[Tuple[str, str, str, set, str]] = [
@@ -64,6 +66,9 @@ FIX_PATTERNS = [
     re.compile(r"(?:prior to|before|earlier than) (?:version )?" + VERSION, re.I),
     re.compile(r"< ?" + VERSION, re.I),
 ]
+
+
+MAX_BRANCHES = 8  # au-delà, la liste n'aide plus
 
 
 @dataclass
@@ -297,6 +302,8 @@ def build(
         lab = tag = named
     elif named and not label and named.lower().startswith(lab.lower()):
         lab = named  # « SolarWinds » → « SolarWinds Web Help Desk » ; le hashtag reste celui de la famille
+    if not label and not cve.kev:  # la CISA nomme déjà bien ce qui est exploité
+        lab = refine(lab, cve.declared, products)
     exploit_public = any("Exploit" in r.get("tags", []) for r in cve.references)
 
     exploited = bool(cve.kev) or bool(exploited_by)
@@ -316,14 +323,24 @@ def build(
         exploitation = exploitation[0].upper() + exploitation[1:] if exploitation[0].isalpha() else exploitation
 
     # Versions corrigées : celles du texte, sinon celles déclarées par l'éditeur sur cve.org
-    fixed = find_fixed_versions(desc_en) or cve.fixed_versions[:3]
+    said = find_fixed_versions(desc_en)
+    entries = entries_for(cve.declared, lab)
+    if any(x[:1].isdigit() and version_status(entries, x) for x in said):
+        said = []  # texte mal lu ou périmé (« 14.1-73 » pour 14.1-73.64) : la déclaration de l'éditeur l'emporte
+    declared = first_fixed(entries)
+    if declared and any(not x[:1].isdigit() for x in said):
+        said = []  # « iOS 27.3, iPadOS 27.3 » sur une alerte macOS : on garde les versions du logiciel affiché
+    fixed = said or declared or [x for x in cve.fixed_versions[:3] if version_status(entries, x) is not True]
+    if not said and len(declared) > MAX_BRANCHES:
+        fixed = []
     tagged_ref = any(t in r.get("tags", []) for r in cve.references for t in ("Patch", "Vendor Advisory"))
     resolved = re.search(r"has been resolved|has been (fixed|patched|addressed)|was addressed|is fixed|remediated", desc_en, re.I)
     if cve.kev:
         action = kev_action(cve.kev)
     elif fixed:
-        action = f"mettre à jour vers {', '.join(fixed)} ou plus récent" + (" (selon ta branche)" if len(fixed) > 1 and not find_fixed_versions(desc_en) else "")
-    elif len(cve.ranges) == 1 and cve.ranges[0][3]:
+        action = f"mettre à jour vers {', '.join(fixed)} ou plus récent" + (" (selon ta branche)" if len(fixed) > 1 and not said else "")
+    elif len(cve.ranges) == 1 and cve.ranges[0][3] and not any(a.get("defaultStatus") == "affected" for a in cve.declared):
+        # « tout est touché sauf » : la seule version citée est celle où la faille est apparue
         action = f"installer une version plus récente que {cve.ranges[0][2]}"
     elif tagged_ref:
         action = "appliquer le correctif de l'éditeur (bouton ci-dessous)"

@@ -113,7 +113,8 @@ La même vérification pour 1 à 40 CVE d'un logiciel : `{"cves": ["CVE-…"], "
 Réponse `{"version": "2.4.0", "results": [{"cve": "CVE-…", "status": "affected|safe|unknown"}]}`.
 Seules les plages du logiciel `product` (le `label` de la faille) sont comparées, à l'éditeur ou l'édition près : une alerte
 « Redis » peut viser un module Symfony, numéroté autrement. Aucune plage à ce nom : `unknown`. `safe` = hors des plages déclarées touchées.
-Fiche illisible ou plages incomplètes : `unknown`, jamais `safe`. Le classement qui suit est une action `done` ordinaire.
+Fiche illisible ou plages incomplètes : `unknown`, jamais `safe`.
+Versions acceptées : `2.4.1`, `14.1-73.64` (NetScaler), `2.5.0p21` (Checkmk), `12.1.11-h1` (PAN-OS). Lecture : `cvebot/versions.py`. Le classement qui suit est une action `done` ordinaire.
 
 ## Actions
 

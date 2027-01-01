@@ -16,7 +16,7 @@ function learned() {
 export function gestureHint() {
   if (known || !S.view.canAct || !matchMedia("(pointer:coarse)").matches) return null;
   return h("p", { class: "gesture" }, h("span", {}, "Glisse une faille vers la droite pour la marquer traitée, vers la gauche pour la mettre en sourdine."),
-    h("button", { id: "gesture-ok", class: "ghost", onclick: (e) => { learned(); e.target.closest(".gesture").remove(); } }, "Compris"));
+    h("button", { id: "gesture-ok", class: "plain", onclick: (e) => { learned(); e.target.closest(".gesture").remove(); } }, "Compris"));
 }
 
 // Suit un doigt à l'horizontale ; les 24 px du bord sont laissés au retour du navigateur
@@ -62,7 +62,7 @@ export function install(app, panel, detail) {
     learned();
     if (dx > 0) markDone([li.dataset.id]); else mute([li.dataset.id], li.dataset.id);
   });
-  track(panel, (t) => (t.closest("input, .scroll") ? null : t.closest(".sheet")),
+  track(panel, (t) => (t.closest("input, .ruler, code") ? null : t.closest(".fiche:not(.bilan) .scroll")),
     (sheet, dx) => sheet.style.setProperty("translate", `${dx * 0.35}px`),
     (sheet, dx) => {
       sheet.style.removeProperty("translate");

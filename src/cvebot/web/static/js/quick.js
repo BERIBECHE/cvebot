@@ -5,14 +5,14 @@ import { review } from "./detail.js";
 import { BUCKETS } from "./deadline.js";
 
 export function palette(screens, theme, help) {
-  if (!S.session?.authenticated || !S.view || document.querySelector("dialog[open],.sheet")) return;
+  if (!S.session?.authenticated || !S.view || document.querySelector("dialog[open], body.with-panel")) return;
   const search = h("input", { type:"search", autocomplete:"off", placeholder:"Produit, CVE ou commande…",
     role:"combobox", "aria-label":"Recherche rapide", "aria-expanded":"true", "aria-autocomplete":"list", "aria-controls":"answers" });
   const answers = h("ul", { id:"answers", role:"listbox", "aria-label":"Résultats" });
-  const status = h("p", { class:"hint", role:"status" });
+  const status = h("p", { class:"palette-tips", role:"status" });
   const dlg = h("dialog", { class:"palette", "aria-label":"Recherche rapide", onclose:() => dlg.remove() },
-    h("div", { class:"entry" }, icon("search"), search,
-      h("button", { class:"ghost", "aria-label":"Fermer", onclick:()=>dlg.close() }, icon("close"))),
+    h("div", { class:"palette-input" }, icon("search"), search,
+      h("button", { class:"glyph", "aria-label":"Fermer", onclick:()=>dlg.close() }, icon("close"))),
     answers, status);
   const go = path => () => { location.hash = `#/${path}`; };
   const exploited = S.view.todo.filter(c => c.kev);
@@ -61,9 +61,9 @@ export function palette(screens, theme, help) {
     }
     index = -1;
     search.removeAttribute("aria-activedescendant");
-    answers.replaceChildren(...found.map(([label,ic,,meta,impact],i) =>
-      h("li", { id:`answer-${i}`, role:"option", "aria-selected":"false", onclick:()=>choose(i) },
-        icon(ic), h("span", {}, label, impact && h("small", {}, impact)), h("small", {}, meta))));
+    answers.replaceChildren(...found.map(([label,,,meta,impact],i) =>
+      h("li", { id:`answer-${i}`, class:"suggestion", role:"option", "aria-selected":"false", onclick:()=>choose(i) },
+        h("span", { class:"option-label" }, label, impact && h("small", {}, impact)), h("code", {}, meta))));
     status.textContent = found.length ? `${plural(found.length, "résultat")} · ↑ ↓ pour choisir, Entrée pour ouvrir` : "Aucun résultat. Essaie un produit ou un identifiant CVE.";
     move(0);
   }

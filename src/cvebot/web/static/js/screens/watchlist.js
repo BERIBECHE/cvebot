@@ -56,8 +56,8 @@ function item(p, can, showCategory = false) {
     can && h("div", { class: "rowacts" },
       p.muted_until
         ? h("button", { id: `${kid}-unmute`, onclick: () => act("unmute", [p.name], null, `${p.name} réactivé`, ["mute", 7]) }, "Réactiver")
-        : h("button", { id: `${kid}-mute`, class: "ghost", "aria-label": `Mettre ${p.name} en sourdine`, onclick: () => mute([p.name], p.name) }, "Sourdine"),
-      h("button", { id: `${kid}-remove`, class: "ghost", "aria-label": `Ne plus suivre ${p.name}`, onclick: () => remove(p) }, "Retirer")));
+        : h("button", { id: `${kid}-mute`, class: "plain", "aria-label": `Mettre ${p.name} en sourdine`, onclick: () => mute([p.name], p.name) }, "Sourdine"),
+      h("button", { id: `${kid}-remove`, class: "plain", "aria-label": `Ne plus suivre ${p.name}`, onclick: () => remove(p) }, "Retirer")));
 }
 
 function collapsible(sectionKey, domId, title, count, content, forceOpen = false) {
@@ -73,7 +73,7 @@ function collapsible(sectionKey, domId, title, count, content, forceOpen = false
     },
   },
   h("summary", { id: `${domId}-summary`, class: "suivi-summary" },
-    icon("chevron"),
+    icon("right"),
     h("span", {}, title),
     count != null && h("b", {}, count.toLocaleString("fr-FR"))),
   content);
@@ -168,7 +168,7 @@ export function render(root) {
   const clearBtn = h("button", {
     id: "clear-filter-product",
     type: "button",
-    class: "ghost",
+    class: "plain",
     hidden: !query.length,
     "aria-label": "Effacer la recherche",
     onclick: () => {
@@ -223,7 +223,7 @@ export function render(root) {
           h("button", {
             id: "reset-filter-product",
             type: "button",
-            class: "ghost",
+            class: "plain",
             onclick: () => {
               query = "";
               const input = document.getElementById("filter-product");
@@ -414,7 +414,7 @@ export function render(root) {
             w.threshold_override != null && h("button", {
               id: "threshold-default",
               type: "button",
-              class: "ghost",
+              class: "plain",
               onclick: () => {
                 draftThreshold = null;
                 if (thNumber) thNumber.value = thNumber.dataset.original ?? String(current);

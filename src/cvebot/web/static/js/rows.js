@@ -1,8 +1,9 @@
-// Ligne de faille, sélection et actions : communs à « À traiter » et « Explorer »
-import { h, icon, ask, age, name, score, plural, LEVELS } from "./dom.js";
+// Lignes de faille, sélection multiple et actions : communs à « À traiter » et « Explorer »
+import { h, icon, ask, age, name, score, plural, percent, LEVELS } from "./dom.js";
 import { S, act, countLabel } from "./store.js";
-import { DUE, dueChip, dueOf } from "./deadline.js";
+import { DUE, dueOf, daysLeft, shortDate } from "./deadline.js";
 import { isNew } from "./visit.js";
+import { item } from "./split.js";
 
 export const selection = new Set();
 let bar = null;
@@ -51,10 +52,11 @@ function drawBar() {
     all.checked = ids.length > 0 && ids.length === n;
   }
   bar.hidden = !ids.length;
+  bar.closest(".queue")?.classList.toggle("selecting", ids.length > 0);
   bar.replaceChildren(h("strong", {}, plural(ids.length, "sélectionnée")),
-    h("button", { id:"batch-done", class: "primary", onclick: () => markDone(ids) }, icon("check"), "Traité"),
-    h("button", { id:"batch-mute", onclick: () => mute(ids) }, icon("bell"), "Sourdine"),
-    h("button", { id:"batch-clear", class: "ghost", onclick: clear, "aria-label":"Désélectionner", title:"Désélectionner" }, icon("close")));
+    h("button", { id: "batch-done", class: "primary", onclick: () => markDone(ids) }, icon("check"), "Traité"),
+    h("button", { id: "batch-mute", class: "control", onclick: () => mute(ids) }, "Sourdine"),
+    h("button", { id: "batch-clear", class: "glyph", onclick: clear, "aria-label": "Désélectionner", title: "Désélectionner" }, icon("close")));
 }
 
 export function toggle(ids, on) {
@@ -63,37 +65,37 @@ export function toggle(ids, on) {
   drawBar();
 }
 
-// Phrase passe-partout de la CISA : dite une fois en tête de section, pas sur chaque ligne
+// Phrase passe-partout de la CISA : dite une fois, pas sur chaque ligne
 export const GENERIC = /^Appliquer le correctif de l'éditeur, ou cesser/;
 
-export function row(c, { fix = true, kev = true } = {}) {
+export const dueCell = (date) => {
+  if (!date) return h("span", { class: "due muted" }, "–");
+  const n = daysLeft(date);
+  return h("span", { class: `due${n < 0 ? " late" : ""}`, title: n < 0 ? `Échéance CISA dépassée de ${plural(-n, "jour")}` : "Échéance CISA" },
+    shortDate(date), n < 0 && h("span", { class: "sr-only" }, ", dépassée"));
+};
+
+export const epssCell = (v) => h("span", { class: "chance", title: "Probabilité d’exploitation dans les 30 jours (EPSS)" },
+  v == null ? "–" : [h("span", { class: "meter", "aria-hidden": "true" }, Array.from({ length: 12 }, (_, i) => h("i", { class: i < Math.round(v * 12) ? "lit" : null }))), percent(v)]);
+
+// Ligne d'une faille. `variant` : colonnes de « À traiter » (échéance) ou d'« Explorer » (publication).
+export function row(c, { key = `c:${c.id}`, ids = [c.id], variant = "todo", sub = false } = {}) {
   const due = dueOf(c);
   const muted = S.view.isMuted(c);
-  const can = S.view.canAct;
-  const action = fix && (kev || !GENERIC.test(c.fix)) && c.fix.replace(DUE, "");
-  return h("li", { class: `row l${c.level}`, "data-id": c.id },
-    can && h("label", { class: "pick" }, h("input", { type: "checkbox", id: `sel-${c.id}`, "data-sel": c.id, checked: selection.has(c.id),
+  const fix = c.fix.replace(DUE, "");
+  const states = [c.kev && h("b", { class: "alarm" }, "Exploitée"), c.handled_at && "Traitée", muted && "En sourdine",
+    c.pending && "En attente du bot", isNew(c) && "Nouvelle", c.remote && "À distance"].filter(Boolean);
+  return item({
+    key, ids, at: ids.indexOf(c.id), id: c.id, level: c.level, sub,
+    label: `${name(c)}, ${c.id}, ${LEVELS[c.level]}`,
+    mark: !sub && name(c),
+    title: sub ? (c.impact || "Vulnérabilité") : name(c),
+    subtitle: [h("code", {}, c.id), !sub && c.impact && h("span", { class: "impact" }, c.impact), states.map((x) => h("span", {}, x))],
+    tip: fix && !GENERIC.test(fix) ? fix : null,
+    check: S.view.canAct && h("label", { class: "pick" }, h("input", { type: "checkbox", id: `sel-${c.id}`, "data-sel": c.id, checked: selection.has(c.id),
       "aria-label": `Sélectionner ${c.id}`, onchange: (e) => toggle([c.id], e.target.checked) })),
-    h("span", { class: "cvss", title:"Score CVSS" }, h("b", {}, score(c.cvss)), sev(c.level)),
-    h("div", { class: "what" },
-      h("a", { href: `#/cve/${c.id}`, id: `row-${c.id}`, "data-row": c.id }, h("span", { class: "title" }, name(c)), " ", c.impact && h("span", {class:"impact"}, c.impact)),
-      h("p", { class: "meta" }, h("code", {}, c.id),
-        c.kev && kev && h("strong", { class: "kev" }, "Exploitée"),
-        isNew(c) && h("span", { class: "new" }, "Nouvelle"),
-        due && !c.handled_at && dueChip(due),
-        c.remote && h("span", {}, icon("remote"), "À distance sans compte"),
-        (kev || !due) && h("span", {}, age(c.ts)), // avec une échéance, la date du signalement est dans la fiche
-        c.handled_at && h("span", { class: "state" }, "Traitée"),
-        muted && h("span", { class: "state" }, "En sourdine"),
-        c.pending && h("span", { class: "state wait" }, "en attente du bot")),
-      action && (action.length > 78
-        ? h("details", { class:"fix", id:`fix-${c.id}` }, h("summary", { id:`summary-${c.id}` }, "Correctif recommandé"), h("p", {}, action))
-        : h("p", { class:"fix" }, icon("patch"), action))),
-    can && h("div", { class: "rowacts" },
-      c.handled_at
-        ? h("button", { id:`done-${c.id}`, onclick: () => act("undo", [c.id], null, `${c.id} de nouveau à traiter`) }, "Rouvrir")
-        : h("button", { id:`done-${c.id}`, class:"done", title:"Marquer comme traitée", onclick: () => markDone([c.id]), "aria-label": `Marquer ${c.id} comme traitée` }, icon("check"), h("span", {}, "Traité")),
-      c.muted_until && muted
-        ? h("button", { id:`mute-${c.id}`, onclick: () => act("unmute", [c.id], null, "Sourdine levée", ["mute", 7]) }, "Réactiver")
-        : h("button", { id:`mute-${c.id}`, class: "ghost silence", title:"Mettre en sourdine", onclick: () => mute([c.id], c.id), "aria-label": `Mettre ${c.id} en sourdine` }, icon("bell"), h("span", {}, "Sourdine"))));
+    cells: variant === "explorer"
+      ? [h("span", { class: "amount", title: "Score CVSS" }, score(c.cvss)), epssCell(c.epss), h("span", { class: "due", title: `Signalée ${age(c.ts)}` }, c.ts ? shortDate(c.ts.slice(0, 10)) : "–")]
+      : [h("span", { class: "amount", title: "Score CVSS" }, score(c.cvss)), epssCell(c.epss), dueCell(due)],
+  });
 }

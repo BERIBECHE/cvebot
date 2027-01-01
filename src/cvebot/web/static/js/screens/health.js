@@ -1,4 +1,4 @@
-import { add, h, s, age, day, link, plural, toast, score, LEVELS } from "../dom.js";
+import { add, h, age, day, link, plural, toast, score, LEVELS } from "../dom.js";
 import { S, cancel } from "../store.js";
 
 const TYPES = {
@@ -23,25 +23,8 @@ const DIGEST_GROUPS = [
   { key: "certfr", label: "CERT-FR", count: (n) => plural(n, "avis du CERT-FR", "avis du CERT-FR") },
 ];
 
-const SHAPES = {
-  ok: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M8.3 12.2l2.5 2.5 4.9-5.3",
-  late: "M12 3.5l9.4 16.3H2.6zM12 9.4v4.6M12 16.9h.01",
-  down: "M7.8 3h8.4L21 7.8v8.4L16.2 21H7.8L3 16.2V7.8zM9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6",
-  idle: "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16",
-  queued: "M12 3.5l8.5 8.5-8.5 8.5L3.5 12z",
-  arrow: "M4 12h15M14 7l5 5-5 5",
-};
-
 // État d'affichage conservé entre les rafraîchissements de 60 s
 const expandedGroups = new Set();
-
-function shape(name, cls = "") {
-  return s(
-    "svg",
-    { viewBox: "0 0 24 24", class: `icon sante-shape ${cls}`.trim(), "aria-hidden": "true", focusable: "false" },
-    s("path", { d: SHAPES[name] })
-  );
-}
 
 function describe(a) {
   const targets = a.targets || [];
@@ -122,7 +105,7 @@ function uniqueId(base, used) {
 }
 
 function badge(kind, text) {
-  return h("span", { class: `sante-badge is-${kind}` }, shape(kind), h("span", {}, text));
+  return h("span", { class: `sante-badge is-${kind}` }, text);
 }
 
 function renderVerdict(H, late, errors) {
@@ -157,7 +140,6 @@ function renderVerdict(H, late, errors) {
   return h(
     "div",
     { class: `sante-verdict is-${kind}`, role: "region", "aria-label": "Verdict de santé du bot" },
-    h("div", { class: "sante-verdict-icon" }, shape(kind)),
     h(
       "div",
       { class: "sante-verdict-body" },
@@ -212,7 +194,6 @@ function renderChain(H, queue, late, errors, st) {
           renderSourceRow("NVD", H.last_nvd_check, nvdErr)
         )
       ),
-      h("li", { class: "sante-arrow", "aria-hidden": "true" }, shape("arrow")),
       h(
         "li",
         { class: `sante-node is-${botKind}` },
@@ -228,7 +209,6 @@ function renderChain(H, queue, late, errors, st) {
           h("dd", {}, "Toutes les 2 min env.")
         )
       ),
-      h("li", { class: "sante-arrow", "aria-hidden": "true" }, shape("arrow")),
       h(
         "li",
         { class: `sante-node is-${outKind}` },
@@ -255,7 +235,7 @@ function renderChain(H, queue, late, errors, st) {
         errors.map((e) => h(
           "li",
           {},
-          h("span", { class: "sante-error-src" }, shape("down"), h("strong", {}, e.source)),
+          h("span", { class: "sante-error-src" }, h("strong", {}, e.source)),
           h(
             "span",
             { class: "meta" },
@@ -299,9 +279,9 @@ function renderPending(H, pending, canAct) {
                   h(
                     "div",
                     { class: "sante-steps" },
-                    h("span", { class: "sante-step is-ok" }, shape("ok"), h("span", {}, "Envoyé")),
+                    h("span", { class: "sante-step is-ok" }, "Envoyé"),
                     h("span", { class: "sante-step-line", "aria-hidden": "true" }),
-                    h("span", { class: `sante-step is-${secondKind}` }, shape(secondKind), h("span", {}, secondLabel)),
+                    h("span", { class: `sante-step is-${secondKind}` }, secondLabel),
                     a.created_at && h(
                       "span",
                       { class: "sante-action-age" },
@@ -311,7 +291,6 @@ function renderPending(H, pending, canAct) {
                   stuck && h(
                     "p",
                     { class: "sante-stuck-note" },
-                    shape("late"),
                     h("span", {}, "En attente depuis plus de 10 minutes alors que le bot a déjà tourné depuis. Vérifie les GitHub Actions.")
                   )
                 ),

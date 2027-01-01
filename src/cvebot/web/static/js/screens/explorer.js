@@ -2,6 +2,7 @@
 import { add, h, icon, name, plain, plural, LEVELS } from "../dom.js";
 import { S } from "../store.js";
 import { clear, row, selectionBar, selection, toggle } from "../rows.js";
+import { layout, entries, mirror } from "../split.js";
 
 const PAGE = 100;
 let shown = PAGE;
@@ -198,7 +199,7 @@ function highlightNode(node, words) {
 
 function highlightRows(listEl, words) {
   if (!words.length) return;
-  const targets = listEl.querySelectorAll(".title, .impact, .meta code");
+  const targets = listEl.querySelectorAll(".name, .impact, .subtitle code");
   for (const el of targets) {
     const nodes = [];
     for (const child of el.childNodes) {
@@ -241,7 +242,7 @@ export function render(root, params) {
       expanded = !expanded;
       toggleBtn.setAttribute("aria-expanded", String(expanded));
     },
-  }, icon("chevron"), h("span", { id: "filters-toggle-label" }, "Filtres"));
+  }, icon("right"), h("span", { id: "filters-toggle-label" }, "Filtres"));
   mobileBar.append(toggleBtn);
 
   const btnRefs = [];
@@ -321,7 +322,7 @@ export function render(root, params) {
     const chips = [];
     const chip = (id, label, removeFn) => h("button", {
       type: "button",
-      class: "ex-chip",
+      class: "ex-chip chip",
       id,
       "aria-label": `Retirer le filtre ${label}`,
       onclick: () => removeChip(id, removeFn),
@@ -357,7 +358,7 @@ export function render(root, params) {
     if (hasAny) {
       add(chipsBar,
         chips,
-        p.size > 0 && h("button", { type: "button", class: "ghost ex-reset", id: "reset", onclick: reset }, "Réinitialiser"));
+        p.size > 0 && h("button", { type: "button", class: "text-button ex-reset", id: "reset", onclick: reset }, "Réinitialiser"));
     }
 
     const filterCount = [...p.keys()].filter((k) => !["q", "until"].includes(k)).length;
@@ -437,14 +438,17 @@ export function render(root, params) {
     });
     allCheck.indeterminate = selected > 0 && selected < ids.length;
 
-    const listEl = h("ul", { class: "rows" }, visible.map((c) => row(c, { fix: false })));
+    entries.clear();
+    const listEl = h("ul", {}, visible.map((c) => row(c, { variant: "explorer" })));
     highlightRows(listEl, words);
 
     results.replaceChildren();
     add(results,
-      h("div", { class: "count" }, h("p", { role: "status" }, plural(list.length, "faille")),
-        list.length > 0 && h("button", { type: "button", id: "export", class: "ghost", onclick: () => exportCsv(list) }, "Exporter en CSV")),
-      list.length > 0 && S.view.canAct && h("label", { class: "check visible" }, allCheck, `Sélectionner les lignes affichées (${ids.length})`),
+      h("div", { class: "columns layout" }, h("div", { class: "column-title" },
+        h("p", { role: "status" }, plural(list.length, "faille")),
+        list.length > 0 && S.view.canAct && h("label", { class: "check visible", title: "Sélectionner les lignes affichées" }, allCheck, `Tout cocher (${ids.length})`),
+        list.length > 0 && h("button", { type: "button", id: "export", class: "text-button", onclick: () => exportCsv(list) }, "Exporter en CSV")),
+        h("span", { class: "amount" }, "CVSS"), h("span", { class: "chance" }, "EPSS"), h("span", { class: "due" }, "Signalée"), h("span", { class: "go" })),
       /^CVE-\d{4}-\d{4,}$/.test(id) && !S.view.byId.has(id)
         ? h("p", { class: "empty" }, `${id} n'a pas été retenue par le bot. `, h("a", { href: `#/cve/${id}` }, "Chercher sa fiche sur cve.org"))
         : !list.length && h("p", { class: "empty" }, "Aucune faille ne correspond. Retire un filtre ou change la recherche."),
@@ -460,6 +464,7 @@ export function render(root, params) {
           document.getElementById(`row-${next.id}`)?.focus({ preventScroll: true });
         },
       }, `Afficher plus (${fmt(list.length - shown)} restantes)`));
+    mirror();
   };
 
   let timer;
@@ -477,7 +482,7 @@ export function render(root, params) {
       else p.delete("q");
       S.filters(p.toString());
       timer = setTimeout(() => {
-        if (e.target.isConnected && !document.querySelector(".sheet")) {
+        if (e.target.isConnected && !document.body.classList.contains("with-panel")) {
           clear();
           draw();
         }
@@ -505,20 +510,19 @@ export function render(root, params) {
         makeToggleBtn("rem", "À distance sans compte", (d) => d.remCount))));
 
   const selects = h("div", { class: "ex-selects" },
-    h("label", { class: "field", for: "f-prod" }, "Produit", prodSelect),
-    h("label", { class: "field", for: "f-sort" }, "Trier par", sortSelect));
+    h("label", { class: "field", for: "f-prod" }, "Produit", prodSelect));
 
   const panel = h("div", { class: "ex-panel", id: "ex-panel" }, selects, groups);
 
-  add(root,
-    h("header", { class: "phead" }, h("h1", {}, "Explorer"), h("p", { class: "lead" }, `${plural(S.view.cves.length, "faille enregistrée", "failles enregistrées")} par le bot`)),
-    h("form", { class: "filters ex-filters", role: "search", onsubmit: (e) => e.preventDefault() },
-      h("label", { class: "field wide", for: "search" }, "Rechercher", searchInput),
-      mobileBar,
+  const tools = h("div", { class: "tools" },
+    h("div", { class: "titlebar" }, h("h1", {}, "Explorer"), h("span", { class: "total", title: "Failles enregistrées par le bot" }, fmt(S.view.cves.length))),
+    h("form", { class: "ex-filters", role: "search", onsubmit: (e) => e.preventDefault() },
+      h("div", { class: "find" }, icon("search"), h("label", { class: "sr-only", for: "search" }, "Rechercher"), searchInput),
+      h("div", { class: "ex-bar-row" }, mobileBar, h("label", { class: "sort", for: "f-sort" }, h("span", { class: "sr-only" }, "Trier par"), sortSelect)),
       panel),
-    chipsBar,
-    overview,
-    results,
-    selectionBar());
+    chipsBar);
+  panel.append(overview);
+  layout(root, tools, results);
+  document.getElementById("rows").parentElement.append(selectionBar());
   draw();
 }

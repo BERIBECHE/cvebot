@@ -29,7 +29,7 @@ export function excludeButton(c, id, after) {
   // L'API valide contre le suivi confirmé. Pendant un retrait, elle refuserait
   // d'écarter le même nom s'il apparaît encore via une autre source.
   if (!whole && S.raw.watchlist.products.some(p => labelKey(p.name) === labelKey(target))) {
-    return h("span", { class: "hint exclude-pending" }, "Retrait en attente du bot");
+    return h("span", { class: "muted exclude exclude-pending" }, "Retrait en attente du bot");
   }
   const confirm = async () => {
     const { count, remains } = impact(d);
@@ -54,6 +54,6 @@ export function excludeButton(c, id, after) {
     if (!S.view) return;
     if (whole ? removed() : S.view.isAbsent(c)) after?.();
   };
-  return h("button", { id, class: "ghost exclude", "aria-haspopup": "dialog",
+  return h("button", { id, class: "plain exclude", "aria-haspopup": "dialog",
     "aria-label": `Je n'ai pas ce produit : ${target}`, onclick: confirm }, "Je n'ai pas ce produit");
 }

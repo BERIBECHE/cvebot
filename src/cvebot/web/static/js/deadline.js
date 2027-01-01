@@ -1,5 +1,5 @@
 // Échéances CISA des failles exploitées : la date est lue dans la phrase du correctif
-import { h, icon, plural } from "./dom.js";
+import { h, plural } from "./dom.js";
 
 // « … (échéance CISA : 2026-12-19) » : la date est sortie de la phrase pour se voir
 export const DUE = /\s*\(échéance CISA : (\d{4}-\d{2}-\d{2})\)/;
@@ -8,12 +8,7 @@ const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const parse = (date) => new Date(`${date}T00:00:00`);
 export const daysLeft = (date) => Math.round((parse(date) - midnight(new Date())) / 864e5);
 const short = (d) => d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-
-export function dueChip(date) {
-  const n = daysLeft(date);
-  const text = n < 0 ? `CISA : ${-n} j de retard` : n === 0 ? "CISA : aujourd'hui" : n === 1 ? "CISA : demain" : `CISA : avant le ${short(parse(date))}`;
-  return h("strong", { class: `due${n < 0 ? " late" : n < 8 ? " soon" : ""}`, title: `Échéance fixée par la CISA : ${short(parse(date))}` }, icon("clock"), text);
-}
+export const shortDate = (date) => short(parse(date));
 
 export const BUCKETS = {
   late: ["en retard", (c) => dueOf(c) && daysLeft(dueOf(c)) < 0],

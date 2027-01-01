@@ -101,7 +101,7 @@ export function verifyUpdate({ product, list }, origin) {
     h("form", { class: "inline", oninput: reset, onsubmit: verify },
       h("label", { class: "field" }, "Version installée", input),
       h("button", { id: "check-installed", class: "primary" }, "Vérifier")),
-    status, results, h("button", { id: "close-check", class: "ghost", onclick: () => dlg.close() }, "Fermer"));
+    status, results, h("button", { id: "close-check", class: "plain", onclick: () => dlg.close() }, "Fermer"));
   document.body.append(dlg);
   dlg.showModal();
 }

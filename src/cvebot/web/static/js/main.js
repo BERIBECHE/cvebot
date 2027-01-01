@@ -205,7 +205,7 @@ function route() {
   detail.close();
   if (same && main?.childElementCount) return;
   screen = next; params = query; clear();
-  document.title = `${SCREENS[screen][0]} · Vigie CVE`;
+  document.title = "Vigie CVE";
   draw();
   if (main) { enter(main.lastElementChild, 0, 6); if (!opened) main.focus({ preventScroll: true }); }
 }
@@ -261,7 +261,7 @@ async function start() {
   // L'écran demandé est choisi avant le chargement ; une fiche s'ouvre par-dessus une fois les données là
   const [path, query = ""] = location.hash.replace(/^#\/?/, "").split("?");
   if (Object.hasOwn(SCREENS, path)) { screen = path; params = query; S.back = location.hash; } else screen ||= "a-traiter";
-  document.title = `${SCREENS[screen][0]} · Vigie CVE`;
+  document.title = "Vigie CVE";
   draw();
   await refresh();
   if (path.startsWith("cve/")) route();
